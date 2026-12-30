@@ -35,6 +35,9 @@ func Parse(text string) (App, error) {
 	if a.SignIn != SignInGate && a.SignIn != SignInHeaders && a.SignIn != SignInOwn {
 		return App{}, fmt.Errorf("signIn is gate, headers or own, not %q", a.SignIn)
 	}
+	if err := a.checkGuests(); err != nil {
+		return App{}, err
+	}
 	return a, nil
 }
 
@@ -64,6 +67,9 @@ func (a App) Check() Review {
 	}
 	if a.SignIn == SignInHeaders {
 		r.warn("signIn is \"headers\": the app will trust Homeport's Remote-User header to sign people in")
+	}
+	if a.Guests != nil && len(a.Guests.Paths) > 0 {
+		r.warn("people can open %s in it without signing in", strings.Join(a.Guests.Paths, ", "))
 	}
 	if len(a.AfterInstall) > 0 {
 		r.warn("it runs %d command(s) inside the app after installing", len(a.AfterInstall))

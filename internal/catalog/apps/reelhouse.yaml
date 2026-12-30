@@ -4,6 +4,10 @@ description: "The household's own video site: upload videos of any kind, watch t
 category: Media
 website: https://github.com/moreno001-create/reelhouse
 signIn: headers
+# Reelhouse looks after visitors without an account: a share link (/s/ and a secret; its page is in /open/) opens one video, and when it's
+# public they can watch what isn't marked for accounts only.
+guests:
+  paths: [/s/, /open/]
 notes: |
   Everyone you let in can watch and upload. People can edit and delete their own videos; admins can do it for all of them.
 
@@ -12,7 +16,10 @@ notes: |
 
   Videos live in the app's data folder, one folder each: video.mp4 is the one that plays, source is the uploaded file (when
   it was kept).
-  Don't make it public: Reelhouse then can't tell who anyone is, and shows nobody anything.
+
+  Share on a video makes a link that anyone can watch that one video with, without an account, until it's turned off.
+  "Anyone can open it" (Who can open it) lets everyone who finds the address watch every video, except the ones marked
+  "Only people with an account". Uploading, editing and deleting always need an account.
 compose: |
   services:
     init:

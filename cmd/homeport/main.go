@@ -182,6 +182,7 @@ func serve() error {
 		host, _ := exec.Command("scutil", "--get", "LocalHostName").Output()
 		announce = &mdns.Publisher{OS: "macos", Hostname: strings.TrimSpace(string(host))}
 	}
+	var manager *apps.Manager
 	applyProxy := func(ctx context.Context) error {
 		var st state.Settings
 		var list []state.App
@@ -208,6 +209,10 @@ func serve() error {
 		if st.MainDomain == "" {
 			return nil // not set up yet: leave Caddy alone
 		}
+		list = slices.Clone(list)
+		for i, a := range list {
+			list[i].Guests = manager.Guests(a) != nil
+		}
 		if homeName != "" && homeName == st.MainDomain {
 			names = append(names, "signin."+homeName) // where people outside sign in (state.SignInName)
 		}
@@ -222,7 +227,7 @@ func serve() error {
 		// The portal also answers on the machine's addresses and its home-network names, with Caddy's own certificates.
 		return caddy.Apply(ctx, proxy.CaddyfileFor(st, list, append(slices.Clone(addrs), home...), own))
 	}
-	manager := &apps.Manager{Store: store, Root: filepath.Join(stateDir, "apps"), Runner: sys, TimeZone: localZone(), Apply: applyProxy,
+	manager = &apps.Manager{Store: store, Root: filepath.Join(stateDir, "apps"), Runner: sys, TimeZone: localZone(), Apply: applyProxy,
 		SystemCA: plat.SystemCA, CaddyRoot: plat.CaddyRoot, LocalAddrs: localAddrs}
 	signer, err := server.LoadSigner(filepath.Join(stateDir, "oidc-signing-key.pem"))
 	if err != nil {

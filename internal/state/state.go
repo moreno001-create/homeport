@@ -209,6 +209,8 @@ type App struct {
 	// Unfinished is a job on the app that was cut off (Homeport stopped during it): "install", "update", "address",
 	// "move" (to another drive), "remove" or "remove-purge". Homeport finishes it when it starts again.
 	Unfinished string `json:"unfinished,omitempty"`
+	// Guests says that the app looks after visitors who aren't signed in itself (from its manifest, not kept here).
+	Guests bool `json:"-"`
 }
 
 // Source is where an app from outside the catalog came from.

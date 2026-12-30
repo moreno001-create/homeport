@@ -96,6 +96,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/admin", s.verifyAdmin)
 	mux.HandleFunc("GET /.homeport/callback", s.callback)
 	mux.HandleFunc("GET /.homeport/signout", s.appSignOut)
+	mux.HandleFunc("GET /.homeport/signin", s.appSignIn)
 	// The main domain: portal, sign-in, admin panel and its API.
 	mux.HandleFunc("GET /{$}", s.portal)
 	mux.HandleFunc("GET /login", s.loginPage)

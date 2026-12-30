@@ -19,7 +19,7 @@ const Upstream = "127.0.0.1:8090"
 
 // The headers Homeport sets for signed-in users. Anything a browser sends with these names is removed first, so an app
 // that trusts them can't be fooled.
-var identityHeaders = []string{"Remote-User", "Remote-Name", "Remote-Email", "Remote-Groups"}
+var identityHeaders = []string{"Remote-User", "Remote-Name", "Remote-Email", "Remote-Groups", "Remote-Access"}
 
 // Caddyfile builds the whole configuration.
 func Caddyfile(s state.Settings, apps []state.App) string { return CaddyfileWith(s, apps, nil) }
@@ -86,7 +86,7 @@ func CaddyfileFor(s state.Settings, apps []state.App, localAddrs []string, certs
 		// Homeport answers its own sign-in hand-off on every app domain, so sign-in works across unrelated domains.
 		fmt.Fprintf(&b, "\thandle /.homeport/* {\n\t\treverse_proxy %s\n\t}\n", Upstream)
 		b.WriteString("\thandle {\n")
-		if !a.Access.Public {
+		if !a.Access.Public || a.Guests { // an app that looks after guests is told who is signed in, public or not
 			fmt.Fprintf(&b, "\t\tforward_auth %s {\n\t\t\turi /auth/verify?app=%s\n\t\t\tcopy_headers %s\n\t\t}\n",
 				Upstream, a.ID, strings.Join(identityHeaders, " "))
 		}

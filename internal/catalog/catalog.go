@@ -5,6 +5,7 @@ package catalog
 import (
 	"bytes"
 	"embed"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"text/template"
 
 	"gopkg.in/yaml.v3"
@@ -56,6 +58,47 @@ type App struct {
 	// Requires are other catalog apps this one needs (Cove's documents open in Collabora): installing or updating it
 	// installs them first, at <id>.<main domain>, when they aren't there. {{domainOf "id"}} is where one is served.
 	Requires []string `yaml:"requires"`
+	// Guests: the app looks after visitors who aren't signed in itself (with signIn headers). When it's public, Homeport
+	// still tells it who is signed in, and adds "Remote-Access: public", which means it may show guests what's public.
+	Guests *Guests `yaml:"guests"`
+}
+
+// Guests is what people who aren't signed in may reach when the app isn't public.
+type Guests struct {
+	// Paths are the starts of addresses that need no sign-in, like /s/ for share links whose secret is in the link.
+	Paths []string `yaml:"paths"`
+}
+
+var guestPathRe = regexp.MustCompile(`^/[a-z0-9_-]+/$`)
+
+func (a App) checkGuests() error {
+	if a.Guests == nil {
+		return nil
+	}
+	if a.SignIn != SignInHeaders {
+		return errors.New("guests needs signIn: headers")
+	}
+	for _, p := range a.Guests.Paths {
+		if !guestPathRe.MatchString(p) {
+			return fmt.Errorf("guests path %q should be one folder, like /s/", p)
+		}
+	}
+	return nil
+}
+
+// Allows says whether an address (as the browser sent it) is one guests may open. Only plain addresses are: with an
+// encoded or a ".." part the app could take it for another one.
+func (g *Guests) Allows(uri string) bool {
+	path, _, _ := strings.Cut(uri, "?")
+	if g == nil || strings.Contains(path, "..") || strings.Contains(path, "//") {
+		return false
+	}
+	for _, c := range path {
+		if !(c == '/' || c == '.' || c == '_' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+			return false
+		}
+	}
+	return slices.ContainsFunc(g.Paths, func(p string) bool { return strings.HasPrefix(path, p) })
 }
 
 // Files is where an app's files go and what they look like.
@@ -135,6 +178,9 @@ func All() ([]App, error) {
 		if err := yaml.Unmarshal(b, &a); err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Name(), err)
 		}
+		if err := a.checkGuests(); err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
 		if a.ID+".yaml" != e.Name() {
 			return nil, fmt.Errorf("%s: id %q doesn't match the file name", e.Name(), a.ID)
 		}
@@ -146,6 +192,21 @@ func All() ([]App, error) {
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
 	return out, nil
 }
+
+// guests are the catalog's apps that have them, read once: they're looked up on every request.
+var guests = sync.OnceValue(func() map[string]*Guests {
+	out := map[string]*Guests{}
+	all, _ := All()
+	for _, a := range all {
+		if a.Guests != nil {
+			out[a.ID] = a.Guests
+		}
+	}
+	return out
+})
+
+// GuestsOf is what a catalog app lets guests do, nil for most.
+func GuestsOf(id string) *Guests { return guests()[id] }
 
 // Get finds one app.
 func Get(id string) (App, bool) {

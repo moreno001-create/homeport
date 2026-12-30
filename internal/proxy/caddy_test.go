@@ -22,7 +22,7 @@ func TestCaddyfile(t *testing.T) {
 		"reverse_proxy 127.0.0.1:18000",
 		"up.example.com {",
 		"uri /auth/verify?app=kuma",
-		"copy_headers Remote-User Remote-Name Remote-Email Remote-Groups",
+		"copy_headers Remote-User Remote-Name Remote-Email Remote-Groups Remote-Access",
 		"reverse_proxy 127.0.0.1:18001",
 	} {
 		if !strings.Contains(c, want) {
@@ -33,6 +33,11 @@ func TestCaddyfile(t *testing.T) {
 	cloud := c[strings.Index(c, "cloud.example.com {"):strings.Index(c, "up.example.com {")]
 	if strings.Contains(cloud, "forward_auth") {
 		t.Error("a public app must not be behind the sign-in check")
+	}
+	// One that looks after guests is told who's signed in, public or not.
+	apps[0].Guests = true
+	if c := Caddyfile(s, apps); !strings.Contains(c, "uri /auth/verify?app=cloud") {
+		t.Error("a public app with guests needs the check")
 	}
 	// Every site strips identity headers a browser might send.
 	if n := strings.Count(c, "request_header -Remote-User"); n != 4 {

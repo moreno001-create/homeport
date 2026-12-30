@@ -155,6 +155,59 @@ func TestSignInCarriesOverToAnAppOnAnotherDomain(t *testing.T) {
 	}
 }
 
+// An app that looks after guests itself: share links open without signing in, the rest only when it's public, and it's
+// told who is signed in either way.
+func TestAppsWithGuests(t *testing.T) {
+	r := newRig(t)
+	app := r.install("reelhouse", "videos.example.test", &state.Access{Groups: []string{"family"}})
+	guest, bob, alice := r.browser(), r.browser(), r.browser()
+	bob.do("POST", "https://home.test/login", url.Values{"name": {"bob"}, "password": {"battery staple"}}, nil)
+	signIn(t, bob, app)
+	alice.do("POST", "https://home.test/login", url.Values{"name": {"alice"}, "password": {"correct horse"}}, nil)
+	signIn(t, alice, app) // not in "family"
+
+	for _, path := range []string{"/s/abc", "/s/abc/hls/v1/0.mp4?x=../"} {
+		if w := guest.verify(app.ID, app.Domain, path); w.Code != http.StatusOK || w.Header().Get("Remote-User") != "" || w.Header().Get("Remote-Access") != "" {
+			t.Errorf("a guest at %s: %d %v", path, w.Code, w.Header())
+		}
+	}
+	for _, path := range []string{"/", "/api/all", "/s", "/share", "/S/abc", "/s/../api/all", "/s/%2e%2e/api/all", "/s//api", "/s/a%2Fb", "/s/\\api"} {
+		if w := guest.verify(app.ID, app.Domain, path); w.Code != http.StatusFound {
+			t.Errorf("a guest at %s must sign in: %d", path, w.Code)
+		}
+	}
+	if w := alice.verify(app.ID, app.Domain, "/s/abc"); w.Code != http.StatusOK || w.Header().Get("Remote-User") != "" {
+		t.Errorf("someone who may not open it is a guest at a share link: %d %v", w.Code, w.Header())
+	}
+	if w := alice.verify(app.ID, app.Domain, "/"); w.Code != http.StatusForbidden {
+		t.Errorf("and still can't open the rest: %d", w.Code)
+	}
+	if w := bob.verify(app.ID, app.Domain, "/s/abc"); w.Header().Get("Remote-User") != "bob" {
+		t.Errorf("bob at a share link: %v", w.Header())
+	}
+	if err := r.srv.Apps.SetAccess(context.Background(), app.ID, state.Access{Public: true}); err != nil {
+		t.Fatal(err)
+	}
+	if w := guest.verify(app.ID, app.Domain, "/api/all"); w.Code != http.StatusOK || w.Header().Get("Remote-User") != "" || w.Header().Get("Remote-Access") != "public" {
+		t.Errorf("a guest of a public app: %d %v", w.Code, w.Header())
+	}
+	if w := bob.verify(app.ID, app.Domain, "/api/all"); w.Header().Get("Remote-User") != "bob" || w.Header().Get("Remote-Access") != "public" {
+		t.Errorf("bob in a public app: %v", w.Header())
+	}
+	// Its Sign in link goes to the portal and comes back, only ever to this app.
+	for ret, want := range map[string]string{"/%23/v/1": "https://videos.example.test/#/v/1", "https://evil.test/": "https://videos.example.test/", "//evil.test": "https://videos.example.test/"} {
+		w := guest.do("GET", "https://videos.example.test/.homeport/signin?return="+ret, nil, nil)
+		if loc := w.Header().Get("Location"); w.Code != http.StatusFound || loc != "https://home.test/sso/continue?return="+url.QueryEscape(want) {
+			t.Errorf("sign in, back to %s: %d %s", ret, w.Code, loc)
+		}
+	}
+	// Other public apps still aren't told anything.
+	plain := r.install("whoami", "who.example.test", &state.Access{Public: true})
+	if w := guest.verify(plain.ID, plain.Domain, "/"); w.Code != http.StatusOK || w.Header().Get("Remote-Access") != "" {
+		t.Errorf("a plain public app: %v", w.Header())
+	}
+}
+
 func TestAppsOnlyOpenForTheirGroups(t *testing.T) {
 	r := newRig(t)
 	app := r.install("whoami", "who.example.test", &state.Access{Groups: []string{"work"}})

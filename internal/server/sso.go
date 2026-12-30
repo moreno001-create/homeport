@@ -27,11 +27,20 @@ func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unknown app", http.StatusNotFound)
 		return
 	}
-	if app.Access.Public {
+	// An app that looks after guests itself: they may open all of it when it's public, else only its share links.
+	guests := s.Apps.Guests(app)
+	if app.Access.Public && guests == nil {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 	u, _, ok := s.sessionUser(r)
+	if app.Access.Public {
+		w.Header().Set("Remote-Access", "public")
+	}
+	if (!ok || !canOpen(u, app)) && guests != nil && (app.Access.Public || guests.Allows(r.Header.Get("X-Forwarded-Uri"))) {
+		w.WriteHeader(http.StatusOK) // without a name
+		return
+	}
 	if !ok {
 		// A browser opening a page is sent to sign in; anything else (an API call, a form post) just gets 401.
 		method := r.Header.Get("X-Forwarded-Method")
@@ -40,18 +49,7 @@ func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		back := "https://" + hostWithPort(r) + r.Header.Get("X-Forwarded-Uri")
-		// Sign-in is on the main domain; for an app on the internet under the home name (whose main domain only
-		// works at home) it's on the sign-in name, which the internet reaches too (on the same port as the app).
-		signIn := s.address(s.settings().MainDomain)
-		s.Store.Read(func(d *state.Data) {
-			if n := d.SignInName(); n != "" && app.Internet && d.UnderHome(app.Domain) && !d.Settings().HomeOnInternet {
-				signIn = n
-				if p := d.Settings().InternetPort; p != 0 && p != 443 {
-					signIn += ":" + strconv.Itoa(p)
-				}
-			}
-		})
-		http.Redirect(w, r, "https://"+signIn+"/sso/continue?return="+url.QueryEscape(back), http.StatusFound)
+		http.Redirect(w, r, s.signInFor(app, back), http.StatusFound)
 		return
 	}
 	if !canOpen(u, app) {
@@ -66,6 +64,42 @@ func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 	h.Set("Remote-Email", headerSafe(u.Email))
 	h.Set("Remote-Groups", strings.Join(groupsOf(u), ","))
 	w.WriteHeader(http.StatusOK)
+}
+
+// signInFor is where to sign in for an app, to come back to an address of it. Sign-in is on the main domain; for an app
+// on the internet under the home name (whose main domain only works at home) it's on the sign-in name, which the
+// internet reaches too (on the same port as the app).
+func (s *Server) signInFor(app state.App, back string) string {
+	signIn := s.address(s.settings().MainDomain)
+	s.Store.Read(func(d *state.Data) {
+		if n := d.SignInName(); n != "" && app.Internet && d.UnderHome(app.Domain) && !d.Settings().HomeOnInternet {
+			signIn = n
+			if p := d.Settings().InternetPort; p != 0 && p != 443 {
+				signIn += ":" + strconv.Itoa(p)
+			}
+		}
+	})
+	return "https://" + signIn + "/sso/continue?return=" + url.QueryEscape(back)
+}
+
+// appSignIn on an app's domain is a guest's way to sign in, in an app that can be opened without (its Sign in link).
+func (s *Server) appSignIn(w http.ResponseWriter, r *http.Request) {
+	var app state.App
+	found := false
+	s.Store.Read(func(d *state.Data) {
+		if a, ok := d.AppOn(host(r)); ok {
+			app, found = *a, true
+		}
+	})
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	back := r.URL.Query().Get("return")
+	if !strings.HasPrefix(back, "/") || strings.HasPrefix(back, "//") || strings.HasPrefix(back, "/\\") {
+		back = "/"
+	}
+	http.Redirect(w, r, s.signInFor(app, "https://"+hostWithPort(r)+back), http.StatusFound)
 }
 
 // verifyAdmin lets only admins through to the web terminal (Caddy asks before every request, the WebSocket included).

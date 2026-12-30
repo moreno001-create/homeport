@@ -276,6 +276,15 @@ func (m *Manager) entryOf(app state.App) (catalog.App, bool, error) {
 	return e, ok, nil
 }
 
+// Guests is what an app lets people do who aren't signed in, nil for most.
+func (m *Manager) Guests(app state.App) *catalog.Guests {
+	if app.Source == nil {
+		return catalog.GuestsOf(app.Catalog)
+	}
+	e, _, _ := m.entryOf(app)
+	return e.Guests
+}
+
 // Description is what an app is for, from its manifest ("" when it has none).
 func (m *Manager) Description(app state.App) string {
 	if e, ok, _ := m.entryOf(app); ok {
