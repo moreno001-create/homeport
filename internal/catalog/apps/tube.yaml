@@ -1,0 +1,37 @@
+id: tube
+name: Tube
+description: "A small, simple video site: upload a video and it's converted to play in any browser."
+category: Media
+website: https://git.mills.io/prologic/tube
+signIn: gate
+notes: |
+  Everyone you let in (Who can open it) can watch, and add videos with Upload (up to 10 GB each) or Import (from a
+  link). A video is converted after it's uploaded: keep the page open until it says it's done. Tube has no accounts and
+  no delete button: to remove a video, delete its files from the app's data folder, "videos". MP4 files (H.264) put in
+  that folder show up by themselves.
+  Don't make it public: anyone could then upload, and have your server fetch links.
+compose: |
+  services:
+    init:
+      image: docker.io/library/busybox:1.37
+      # Tube's own limits are 100 MB a video and 5 minutes of converting.
+      environment:
+        CONFIG: |
+          {
+            "library": [{"path": "/data/videos", "prefix": ""}],
+            "server": {"host": "0.0.0.0", "port": 8000, "store_path": "/data/tube.db", "upload_path": "/data/uploads", "max_upload_size": 10737418240},
+            "thumbnailer": {"timeout": 300, "position_from_start": 3},
+            "transcoder": {"timeout": 21600, "sizes": null},
+            "feed": {"external_url": "https://{{.Domain}}", "title": "Tube", "link": "https://{{.Domain}}", "description": "New videos", "author": {"name": "Tube", "email": ""}, "copyright": ""},
+            "copyright": {"content": ""}
+          }
+      command: ["sh", "-c", "mkdir -p /data/videos /data/uploads && printf '%s' \"$$CONFIG\" > /data/config.json && chown -R 1000:1000 /data"]
+      volumes: ["{{.Data}}:/data"]
+    app:
+      image: docker.io/prologic/tube:latest
+      command: ["tube", "-c", "/data/config.json"]
+      ports: ["127.0.0.1:{{.Port}}:8000"]
+      volumes: ["{{.Data}}:/data"]
+      depends_on:
+        init: {condition: service_completed_successfully}
+      restart: unless-stopped
