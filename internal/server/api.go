@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1253,6 +1254,7 @@ type job struct {
 	log      bytes.Buffer
 	done     bool
 	err      error
+	refused  bool // never started: Homeport is stopping (set before anything else sees the job)
 	started  time.Time
 	result   any // what the job made, for jobs that make something (a draft)
 }
@@ -1303,12 +1305,18 @@ type jobs struct {
 	closing bool // Homeport is stopping: no new jobs
 }
 
+// start runs a job that takes minutes: it's cut off after half an hour.
 func (js *jobs) start(what string, run func(ctx context.Context, j *job) error) *job {
+	return js.startFor(what, 30*time.Minute, run)
+}
+
+// startFor runs a job that may take up to limit.
+func (js *jobs) startFor(what string, limit time.Duration, run func(ctx context.Context, j *job) error) *job {
 	j := &job{id: auth.NewToken()[:12], what: what, started: time.Now()}
 	js.mu.Lock()
 	if js.closing {
 		js.mu.Unlock()
-		j.done, j.err = true, errors.New("Homeport is restarting (an update, say): try again in a minute")
+		j.refused, j.done, j.err = true, true, errors.New("Homeport is restarting (an update, say): try again in a minute")
 		return j
 	}
 	js.running.Add(1)
@@ -1324,7 +1332,7 @@ func (js *jobs) start(what string, run func(ctx context.Context, j *job) error) 
 	js.mu.Unlock()
 	go func() {
 		defer js.running.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		err := run(ctx, j)
 		j.mu.Lock()
@@ -1332,6 +1340,22 @@ func (js *jobs) start(what string, run func(ctx context.Context, j *job) error) 
 		j.mu.Unlock()
 	}()
 	return j
+}
+
+// runningID is the id of the newest running job whose name starts with prefix ("" when there's none).
+func (js *jobs) runningID(prefix string) string {
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	for _, id := range slices.Backward(js.keep) {
+		j := js.all[id]
+		j.mu.Lock()
+		running := !j.done && strings.HasPrefix(j.what, prefix)
+		j.mu.Unlock()
+		if running {
+			return id
+		}
+	}
+	return ""
 }
 
 // busy lists what the running jobs are doing ("install mattermost").
@@ -1373,7 +1397,9 @@ func (s *Server) StopJobs(limit time.Duration) bool {
 // FinishInterrupted finishes the apps' jobs that were cut off when Homeport last stopped (a power cut, say), one at a
 // time, as ordinary jobs.
 func (s *Server) FinishInterrupted() {
+	drives := time.Now().Add(10 * time.Minute) // how long to wait for drives that aren't there yet
 	for _, a := range s.Apps.Unfinished() {
+		s.Apps.WaitForDrive(a.ID, drives)
 		id, what := a.ID, a.Unfinished
 		log.Printf("Finishing the %s of %s, cut off when Homeport last stopped", what, a.Name)
 		done := make(chan struct{})
@@ -1381,7 +1407,7 @@ func (s *Server) FinishInterrupted() {
 			defer close(done)
 			return s.Apps.Finish(ctx, id, j)
 		})
-		if j.done { // Homeport is stopping again
+		if j.refused { // Homeport is stopping again
 			return
 		}
 		<-done

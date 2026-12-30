@@ -43,41 +43,76 @@ type storageItem struct {
 	Name  string `json:"name"`
 	About string `json:"about"`
 	Size  int64  `json:"size"`
-	Drive string `json:"drive"`           // the mount point it's on ("" when its drive is missing)
-	Where string `json:"where"`           // its folder
-	Fixed string `json:"fixed,omitempty"` // why it can't be moved from here
-	Down  string `json:"down"`            // what stops while it's switched
+	// Measuring: its size isn't known yet.
+	Measuring bool   `json:"measuring,omitempty"`
+	Drive     string `json:"drive"`           // the mount point it's on ("" when its drive is missing)
+	Where     string `json:"where"`           // its folder
+	Fixed     string `json:"fixed,omitempty"` // why it can't be moved from here
+	Down      string `json:"down"`            // what stops while it's switched
 }
 
+// sizes are the folders' sizes, measured in the background: adding up a big media library takes minutes, and pages
+// don't wait for it.
 var sizes = struct {
 	sync.Mutex
-	m map[string]sizeAt
-}{m: map[string]sizeAt{}}
+	m map[string]*sizeAt
+}{m: map[string]*sizeAt{}}
 
 type sizeAt struct {
-	n  int64
-	at time.Time
+	n         int64
+	at        time.Time // when it was measured
+	known     bool
+	measuring bool
 }
 
-// folderSize is a folder's size, remembered for a few minutes (a big media library takes a while to add up).
-func folderSize(ctx context.Context, path string) int64 {
+// measureSlots keeps the measuring from keeping the drives busy: two folders at a time.
+var measureSlots = make(chan struct{}, 2)
+
+// folderSize is a folder's size as last measured, and whether it's known yet. It's measured (again) in the background
+// when it isn't, or when that was a while ago.
+func folderSize(path string) (int64, bool) {
 	sizes.Lock()
-	c, ok := sizes.m[path]
-	sizes.Unlock()
-	if ok && time.Since(c.at) < 5*time.Minute {
-		return c.n
+	defer sizes.Unlock()
+	c := sizes.m[path]
+	if c == nil {
+		c = &sizeAt{}
+		sizes.m[path] = c
 	}
-	n := storage.Size(ctx, path)
-	sizes.Lock()
-	sizes.m[path] = sizeAt{n, time.Now()}
-	sizes.Unlock()
-	return n
+	if !c.measuring && (!c.known || time.Since(c.at) > 10*time.Minute) {
+		c.measuring = true
+		go func() {
+			measureSlots <- struct{}{}
+			defer func() { <-measureSlots }()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+			defer cancel()
+			n := storage.Size(ctx, path)
+			sizes.Lock()
+			defer sizes.Unlock()
+			c.measuring = false
+			if ctx.Err() == nil {
+				c.n, c.at, c.known = n, time.Now(), true
+			}
+		}()
+	}
+	return c.n, c.known
 }
 
+// forgetSizes has the sizes measured again when they're next asked for.
 func forgetSizes() {
 	sizes.Lock()
-	sizes.m = map[string]sizeAt{}
+	for _, c := range sizes.m {
+		c.at = time.Time{}
+	}
 	sizes.Unlock()
+}
+
+// measure is the size of an item's folders, now.
+func (it storageItem) measure(ctx context.Context) int64 {
+	var n int64
+	for _, w := range strings.Split(it.Where, " and ") {
+		n += storage.Size(ctx, w)
+	}
+	return n
 }
 
 // storageItems lists what can be moved, with where each is now.
@@ -111,7 +146,6 @@ func (s *Server) storageItems(ctx context.Context, drives []storage.Drive) []sto
 	}
 	items = append(items, docker)
 
-	var wg sync.WaitGroup
 	for i := range items {
 		it := &items[i]
 		if it.Where == "" {
@@ -121,15 +155,12 @@ func (s *Server) storageItems(ctx context.Context, drives []storage.Drive) []sto
 		if d, ok := storage.DriveOf(drives, first); ok {
 			it.Drive = d.Mount
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for _, w := range strings.Split(it.Where, " and ") {
-				it.Size += folderSize(ctx, w)
-			}
-		}()
+		for _, w := range strings.Split(it.Where, " and ") {
+			n, known := folderSize(w)
+			it.Size += n
+			it.Measuring = it.Measuring || !known
+		}
 	}
-	wg.Wait()
 	return items
 }
 
@@ -146,7 +177,7 @@ func (s *Server) storageView(w http.ResponseWriter, r *http.Request) {
 		newApps = strings.TrimSuffix(newApps, "/homeport/apps")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"drives": drives, "items": s.storageItems(ctx, drives), "newApps": newApps,
-		"missing": s.Apps.Missing(), "busy": s.jobs.busy()})
+		"missing": s.Apps.Missing(), "busy": s.jobs.busy(), "moveJob": s.jobs.runningID("move ")})
 }
 
 // storageDrives is the drives apps can go on, for the install window (quick: no folder sizes).
@@ -251,6 +282,9 @@ func (s *Server) storageNewApps(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// moveLimit is how long moving things may take in all.
+const moveLimit = 7 * 24 * time.Hour
+
 // moveProgress is a move's progress, for the switchboard.
 type moveProgress struct {
 	Item  string `json:"item"`
@@ -290,7 +324,6 @@ func (s *Server) storageMove(w http.ResponseWriter, r *http.Request) {
 		drive storage.Drive
 	}
 	var plans []plan
-	need := map[string]int64{}
 	for _, m := range in.Moves {
 		i := slices.IndexFunc(items, func(it storageItem) bool { return it.ID == m.Item })
 		if i < 0 {
@@ -310,15 +343,24 @@ func (s *Server) storageMove(w http.ResponseWriter, r *http.Request) {
 		if d.Mount == it.Drive {
 			continue
 		}
-		need[d.Mount] += it.Size
 		plans = append(plans, plan{it, d})
 	}
-	for _, d := range drives {
-		// Room for it all, and a little to spare.
-		if n := need[d.Mount]; n > 0 && n+n/20+(1<<30) > d.Free {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("%s has %s free, and moving these there needs about %s", d.Mount, gib(d.Free), gib(n+n/20+(1<<30))))
-			return
+	// room says whether it all fits, with a little to spare (as far as the sizes are known).
+	room := func() error {
+		need := map[string]int64{}
+		for _, p := range plans {
+			need[p.drive.Mount] += p.item.Size
 		}
+		for _, d := range drives {
+			if n := need[d.Mount]; n > 0 && n+n/20+(1<<30) > d.Free {
+				return fmt.Errorf("%s has %s free, and moving these there needs about %s", d.Mount, gib(d.Free), gib(n+n/20+(1<<30)))
+			}
+		}
+		return nil
+	}
+	if err := room(); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
 	}
 	if len(plans) == 0 {
 		writeError(w, http.StatusBadRequest, errors.New("everything chosen is already on that drive"))
@@ -331,8 +373,18 @@ func (s *Server) storageMove(w http.ResponseWriter, r *http.Request) {
 		names[i] = p.item.Name
 	}
 	log.Printf("Storage: %s moves %s", actor(r).Name, strings.Join(names, ", "))
-	j := s.jobs.start("move "+strings.Join(names, ", "), func(ctx context.Context, j *job) error {
+	// Hundreds of gigabytes to a slow drive take hours, so it isn't cut off like other jobs.
+	j := s.jobs.startFor("move "+strings.Join(names, ", "), moveLimit, func(ctx context.Context, j *job) error {
 		defer forgetSizes()
+		for i := range plans {
+			if it := &plans[i].item; it.Measuring {
+				fmt.Fprintf(j, "Measuring %s…\n", it.Name)
+				it.Size, it.Measuring = it.measure(ctx), false
+			}
+		}
+		if err := room(); err != nil {
+			return err
+		}
 		var failed []string
 		for n, p := range plans {
 			prog := func(done, total int64) {
@@ -342,6 +394,7 @@ func (s *Server) storageMove(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(j, "\n== %s → %s ==\n", p.item.Name, cmpOr(p.drive.Label, p.drive.Mount))
 			if err := s.moveOne(ctx, p.item, p.drive, prog, j); err != nil {
 				fmt.Fprintf(j, "%s wasn't moved: %v\n", p.item.Name, err)
+				log.Printf("Storage: %s wasn't moved: %v", p.item.Name, err)
 				failed = append(failed, p.item.Name)
 			}
 		}

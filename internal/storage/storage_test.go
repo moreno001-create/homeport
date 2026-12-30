@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLsblk(t *testing.T) {
@@ -84,5 +85,40 @@ func TestZFSTops(t *testing.T) {
 	got := zfsTops(out)
 	if got["rpool"] != "/" || got["bpool"] != "/boot" || got["tank"] != "/tank" || len(got) != 3 {
 		t.Errorf("got %v", got)
+	}
+}
+
+func TestMacUse(t *testing.T) {
+	for fs, want := range map[string]bool{"apfs": true, "hfs": true, "zfs": true, "exfat": false, "msdos": false, "smbfs": false} {
+		if ok, why := macUse(fs); ok != want || (why == "") != want {
+			t.Errorf("%s: usable %v (%q), want %v", fs, ok, why, want)
+		}
+	}
+}
+
+// A Mac's rsync doesn't report progress, so the copy itself is measured while it runs.
+func TestWatchCopy(t *testing.T) {
+	copyLook = time.Millisecond
+	defer func() { copyLook = 5 * time.Second }()
+	dst := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dst, "half"), make([]byte, 1<<20), 0o600)
+	got, done, stopped := make(chan int64, 100), make(chan struct{}), make(chan struct{})
+	go func() {
+		watchCopy(context.Background(), dst, 2<<20, func(n, _ int64) {
+			select {
+			case got <- n:
+			default:
+			}
+		}, done)
+		close(stopped)
+	}()
+	if n := <-got; n < 1<<20 || n >= 2<<20 {
+		t.Errorf("progress = %d, want about half of %d", n, 2<<20)
+	}
+	close(done)
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Error("it kept watching after the copy was done")
 	}
 }

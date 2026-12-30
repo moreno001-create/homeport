@@ -380,6 +380,7 @@ const views = {
         actions.length ? h("div", { class: "row" }, actions) : null);
     };
     const summary = h("div", { class: "card stack move-summary", hidden: true });
+    const sizeCells = {}; // item id → its size's cell, filled in as folders are measured
     const rows = st.items.map(it => {
       const cells = targets.map(d => {
         const here = it.drive === d.mount;
@@ -390,10 +391,24 @@ const views = {
       const tr = h("tr", {},
         h("td", {}, h("b", {}, it.name), h("div", { class: "muted small" }, it.about),
           it.fixed ? h("div", { class: "muted small" }, it.fixed) : !it.drive ? h("div", { class: "error small" }, "Its drive isn't there") : null),
-        h("td", { class: "small" }, gbText(it.size)),
+        sizeCells[it.id] = h("td", { class: "small" }, it.measuring ? "measuring…" : gbText(it.size)),
         ...cells);
       return tr;
     });
+    async function fillSizes() {
+      if (location.hash !== "#storage" || !summary.isConnected) return;
+      try {
+        for (const now of (await api("GET", "/storage")).items) {
+          const it = st.items.find(x => x.id === now.id);
+          if (!it || !it.measuring || now.measuring) continue;
+          it.size = now.size; it.measuring = false;
+          sizeCells[it.id].textContent = gbText(it.size);
+          if (chosen[it.id]) drawSummary();
+        }
+      } catch { /* the next look may work */ }
+      if (st.items.some(it => it.measuring)) setTimeout(fillSizes, 3000);
+    }
+    if (st.items.some(it => it.measuring)) setTimeout(fillSizes, 1500);
     function drawSummary() {
       const ids = Object.keys(chosen);
       summary.hidden = !ids.length;
@@ -408,7 +423,7 @@ const views = {
         ...Object.entries(byDrive).map(([mount, its]) => {
           const d = drives.find(x => x.mount === mount);
           const total = its.reduce((n, it) => n + it.size, 0);
-          return h("p", {}, its.map(it => it.name).join(", "), " → ", h("b", {}, driveName(d)), ": " + gbText(total) + " (" + gbText(d.free) + " free there)",
+          return h("p", {}, its.map(it => it.name).join(", "), " → ", h("b", {}, driveName(d)), ": " + (its.some(it => it.measuring) ? "still measuring" : gbText(total)) + " (" + gbText(d.free) + " free there)",
             total * 1.05 > d.free ? h("span", { class: "error" }, " Not enough room.") : null);
         }),
         h("ul", { class: "small muted" }, ids.map(id => h("li", {}, st.items.find(x => x.id === id).down))),
@@ -423,6 +438,7 @@ const views = {
     const running = (st.busy || []).find(b => b.startsWith("move "));
     let saved = null;
     try { saved = sessionStorage.getItem("homeport-move-job"); } catch { /* private window */ }
+    if (st.moveJob) saved = st.moveJob; // also one started in another window or on another device
     if (saved) followMove(saved, progress);
     return [
       head,
@@ -1099,17 +1115,24 @@ function sizeText(n) {
 async function followMove(id, box) {
   let j;
   try { j = await api("GET", "/jobs/" + id); } catch {
+    // Gone after a restart, or just a hiccup: the page's own list says which move is under way, if any.
+    let now = null;
+    try { now = (await api("GET", "/storage")).moveJob || ""; } catch { /* Homeport doesn't answer just now */ }
+    if (location.hash !== "#storage") return;
+    if (now !== "") { setTimeout(() => followMove(now || id, box), 3000); return; }
     try { sessionStorage.removeItem("homeport-move-job"); } catch { /* private window */ }
     box.replaceChildren(); return;
   }
   const p = j.result || {};
-  const pct = p.total ? Math.min(100, Math.floor(p.done * 100 / p.total)) : 0;
+  const pct = p.total ? Math.min(100, p.done * 100 / p.total) : 0;
+  const bar = h("span", { class: "meter-fill" });
+  bar.style.width = pct.toFixed(2) + "%"; // exact: 5% of a big library is many minutes
   const lastLine = (j.log.trim().split("\n").pop() || "");
   box.replaceChildren(h("div", { class: "card stack" },
     h("div", { class: "head" }, h("h2", {}, j.status === "running" ? "Moving" : j.status === "done" ? "Moved" : "Some things weren't moved"),
       j.status !== "running" ? h("button", { onclick: () => { try { sessionStorage.removeItem("homeport-move-job"); } catch { /* */ } route(); } }, "Done") : null),
-    j.status === "running" && p.name ? [h("p", {}, h("b", {}, p.name), " (" + p.step + " of " + p.of + ")" + (p.total ? ": " + gbText(p.done) + " of " + gbText(p.total) + " copied" : "")),
-      h("span", { class: "meter-bar long" }, h("span", { class: "meter-fill w" + Math.floor(pct / 5) * 5 })),
+    j.status === "running" && p.name ? [h("p", {}, h("b", {}, p.name), " (" + p.step + " of " + p.of + ")" + (p.total ? ": " + gbText(p.done) + " of " + gbText(p.total) + " copied, " + pct.toFixed(1) + "%" : "")),
+      h("span", { class: "meter-bar long" }, bar),
       h("p", { class: "muted small" }, lastLine)] : null,
     j.error ? h("p", { class: "error" }, j.error) : null,
     h("details", {}, h("summary", { class: "muted small" }, "Details"), h("pre", { class: "log" }, j.log))));

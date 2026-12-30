@@ -43,8 +43,16 @@ type Drive struct {
 // linuxFS are filesystems that keep Linux file owners and permissions (apps' databases need them).
 var linuxFS = map[string]bool{"ext4": true, "ext3": true, "xfs": true, "btrfs": true, "f2fs": true, "zfs": true}
 
-// macFS are a Mac's own filesystems.
-var macFS = map[string]bool{"apfs": true, "hfs": true}
+// macFS are filesystems that keep file owners and permissions on a Mac: its own, and ZFS (OpenZFS on OS X).
+var macFS = map[string]bool{"apfs": true, "hfs": true, "zfs": true}
+
+// macUse says whether apps can live on a filesystem on a Mac, and if not, why.
+func macUse(fs string) (bool, string) {
+	if macFS[fs] {
+		return true, ""
+	}
+	return false, fmt.Sprintf("It's formatted as %s, which can't keep file owners and permissions (apps' databases would break). Formatting it as APFS in Disk Utility makes it usable, and erases it.", fs)
+}
 
 // Drives lists the drives: mounted ones with their space, and Linux ones that aren't mounted yet. systemDir is a
 // folder on the system drive (Homeport's own).
@@ -286,11 +294,8 @@ func macDrives(ctx context.Context, systemDir string) ([]Drive, error) {
 		if system {
 			d.Label = "This Mac"
 		}
-		switch {
-		case system || macFS[d.FS]:
-			d.Usable = true
-		default:
-			d.Why = fmt.Sprintf("It's formatted as %s, which can't keep file owners and permissions (apps' databases would break). Formatting it as APFS in Disk Utility makes it usable, and erases it.", d.FS)
+		if d.Usable, d.Why = macUse(d.FS); system {
+			d.Usable, d.Why = true, ""
 		}
 		list = append(list, d)
 	}
@@ -379,6 +384,15 @@ func Copy(ctx context.Context, src, dst string, final bool, total int64, progres
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("couldn't start rsync (is it installed?): %w", err)
 	}
+	if runtime.GOOS == "darwin" && progress != nil {
+		// openrsync doesn't say how far it is, so the copy is measured now and then instead.
+		done, stopped := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(stopped)
+			watchCopy(ctx, dst, total, progress, done)
+		}()
+		defer func() { close(done); <-stopped }()
+	}
 	sc := bufio.NewScanner(stdout)
 	sc.Split(splitCR)
 	last := time.Time{}
@@ -402,6 +416,41 @@ func Copy(ctx context.Context, src, dst string, final bool, total int64, progres
 		progress(total, total)
 	}
 	return nil
+}
+
+// copyLook is how long watchCopy waits between looks.
+var copyLook = 5 * time.Second
+
+// watchCopy reports how much of a copy is there, until done.
+func watchCopy(ctx context.Context, dst string, total int64, progress Progress, done <-chan struct{}) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(copyLook):
+		}
+		start := time.Now()
+		n := Size(ctx, dst)
+		if ctx.Err() != nil {
+			return
+		}
+		progress(min(n, total), total)
+		// Measuring many small files takes a while: spend most of the time not doing it.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Since(start)):
+		}
+	}
 }
 
 // copyCmd runs rsync. Homeport's service may not make setuid files (systemd's RestrictSUIDSGID), which Docker's

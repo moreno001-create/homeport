@@ -271,6 +271,7 @@ func serve() error {
 	go srv.DailyChecks(ctx)
 	go srv.RefreshShares(ctx)
 	go srv.FinishInterrupted()
+	go manager.StartHeldBack(ctx)
 	go srv.KeepRouterPorts(ctx)
 	go srv.KeepHomeCerts(ctx)
 	web := &http.Server{Addr: proxy.Upstream, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
