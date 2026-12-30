@@ -1,26 +1,43 @@
 id: copyparty
 name: copyparty
-description: "A fast file server in the browser: upload and download (resumable), share folders, media thumbnails."
+description: "A fast file server in the browser: a shared folder for everyone and a private one for each person, with resumable uploads, search and thumbnails."
 category: Files
 website: https://github.com/9001/copyparty
-signIn: gate
+signIn: headers
 notes: |
-  Everyone you let in (Who can open it) can upload, download, rename and delete. Files live in the app's data folder,
-  "files". It also speaks WebDAV for other apps; for those, make it public and give copyparty its own accounts.
+  People are signed in with their Homeport account. Shared is for everyone you let in (Who can open it): they can view,
+  download and add files, and undo their own uploads for 12 hours; only admins can rename or delete. Private has a folder
+  for each person that nobody else can open in copyparty (whoever runs the server can still read its files on disk); it
+  appears the first time they open copyparty. Files live in the app's data folder: "files" is Shared, "private" has the
+  private folders.
+  Don't make it public: copyparty then can't tell who anyone is, and shows nobody any files.
 compose: |
   services:
     init:
       image: docker.io/library/busybox:1.37
-      command: ["chown", "-R", "1000:1000", "/w", "/cfg"]
-      volumes: ["{{.Data}}/files:/w", "{{.Data}}/config:/cfg"]
+      command: ["chown", "-R", "1000:1000", "/w", "/p", "/cfg"]
+      volumes: ["{{.Data}}/files:/w", "{{.Data}}/private:/p", "{{.Data}}/config:/cfg"]
     app:
       image: docker.io/copyparty/ac:latest
       user: "1000:1000"
       ports: ["127.0.0.1:{{.Port}}:3923"]
+      # copyparty fills in ${u} itself (each person's name), but first reads it as an environment variable: this one
+      # leaves it as it is.
+      environment: {u: "$${u}"}
       # --http-only: Caddy does HTTPS in front, so copyparty makes no certificate of its own (an empty one, left by a
       # power cut while it was being written, stopped copyparty from starting).
-      command: ["-v", "/w::rwmd", "--xff-src=lan", "--rproxy=1", "--http-only"]
-      volumes: ["{{.Data}}/files:/w", "{{.Data}}/config:/cfg"]
+      # --hist: its search index and thumbnails stay out of people's folders.
+      command:
+        - "-v=/w:/Shared:rw,@acct:rwmd,@admins"
+        - "-v=/p/$${u}:/Private/$${u}:rwmd,$${u}"
+        - "--idp-h-usr=remote-user"
+        - "--idp-h-grp=remote-groups"
+        - "--xff-src=lan"
+        - "--rproxy=1"
+        - "--http-only"
+        - "-e2dsa"
+        - "--hist=/cfg/hist"
+      volumes: ["{{.Data}}/files:/w", "{{.Data}}/private:/p", "{{.Data}}/config:/cfg"]
       depends_on:
         init: {condition: service_completed_successfully}
       restart: unless-stopped
