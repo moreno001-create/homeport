@@ -51,7 +51,7 @@ Apps in the catalog: Cove (files, calendars and documents), Nextcloud (with Coll
 AdGuard Home, Paperless-ngx, Stirling PDF, Actual Budget, FreshRSS, Memos, Mealie, Forgejo, Syncthing, Uptime Kuma,
 linkding, Wiki.js, n8n, changedetection.io, IT Tools, Excalidraw, Calibre-Web, Kavita, Grocy, Homebox, Wallos,
 code-server, ntfy, WordPress, Ghost, BookStack, Joplin Server, Trilium Notes, Vikunja, Firefly III, SearXNG, PrivateBin,
-Node-RED, Grafana, Linkwarden, LibreSpeed, copyparty, Tube, Mattermost, Matrix (Element), Jitsi Meet, Mumble, Backup space
+Node-RED, Grafana, Linkwarden, LibreSpeed, copyparty, Tube, Reelhouse, Mattermost, Matrix (Element), Jitsi Meet, Mumble, Backup space
 and whoami (a test page).
 
 ## How it fits together

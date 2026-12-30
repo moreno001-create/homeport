@@ -1,0 +1,38 @@
+id: reelhouse
+name: Reelhouse
+description: "The household's own video site: upload videos of any kind, watch them being converted to play on every device, and edit or delete them."
+category: Media
+website: https://github.com/moreno001-create/reelhouse
+signIn: headers
+notes: |
+  Everyone you let in can watch and upload. People can edit and delete their own videos; admins can do it for all of them.
+
+  Deleted videos stay in the trash for 14 days. An upload that's cut off can go on for 7 days: choose the same file again.
+  Reelhouse stops taking uploads when less than 20 GB is free on its drive (REELHOUSE_KEEP_FREE_GB).
+
+  Videos live in the app's data folder, one folder each: video.mp4 is the one that plays, source is the uploaded file (when
+  it was kept).
+  Don't make it public: Reelhouse then can't tell who anyone is, and shows nobody anything.
+compose: |
+  services:
+    init:
+      image: docker.io/library/busybox:1.37
+      command: ["chown", "1000:1000", "/data"]
+      volumes: ["{{.Data}}/data:/data"]
+    app:
+      image: ghcr.io/moreno001-create/reelhouse:latest
+      init: true
+      ports: ["127.0.0.1:{{.Port}}:8080"]
+      environment:
+        TZ: "{{.TimeZone}}"
+        REELHOUSE_KEEP_FREE_GB: "20"
+      volumes: ["{{.Data}}/data:/data"]
+      depends_on:
+        init: {condition: service_completed_successfully}
+      restart: unless-stopped
+      stop_grace_period: 20s
+      # Converting uses the processor for minutes: the other apps go first when they want it too (1024 is usual).
+      cpu_shares: 256
+      mem_limit: 4g
+      pids_limit: 400
+      logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
