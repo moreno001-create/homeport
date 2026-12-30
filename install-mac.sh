@@ -142,11 +142,12 @@ agent() { # agent NAME PROGRAM ARGS...
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>
-  <key>ExitTimeOut</key><integer>2100</integer>
+  <key>ExitTimeOut</key><integer>${AGENT_EXIT:-10}</integer>
   <key>StandardOutPath</key><string>$STATE/logs/$name.log</string>
   <key>StandardErrorPath</key><string>$STATE/logs/$name.log</string>
 </dict></plist>
 PLIST
+  local old; old="$(launchctl print "gui/$UID_NUM/$LABEL.$name" 2>/dev/null | sed -n 's/^[[:space:]]*pid = //p' | head -1)" || true
   launchctl bootout "gui/$UID_NUM/$LABEL.$name" 2>/dev/null || true
   # Stopped with the Homeport app's Stop button: it's disabled until started again, and bootstrap refuses it.
   launchctl enable "gui/$UID_NUM/$LABEL.$name" 2>/dev/null || true
@@ -154,6 +155,12 @@ PLIST
   # wait until it's gone, and try a few times.
   # Homeport finishes an app install or update under way before it stops (up to 30 minutes).
   for _ in $(seq 1 "${AGENT_WAIT:-50}"); do launchctl print "gui/$UID_NUM/$LABEL.$name" >/dev/null 2>&1 || break; sleep 0.2; done
+  # Caddy waits for every open page and video before it stops, which can take hours: end it. (Not Homeport, which may
+  # be finishing an app install.)
+  if [ -z "${AGENT_WAIT:-}" ] && [ -n "$old" ] && launchctl print "gui/$UID_NUM/$LABEL.$name" >/dev/null 2>&1; then
+    kill -9 "$old" 2>/dev/null || true
+    for _ in $(seq 1 25); do launchctl print "gui/$UID_NUM/$LABEL.$name" >/dev/null 2>&1 || break; sleep 0.2; done
+  fi
   for _ in 1 2 3 4 5; do
     launchctl bootstrap "gui/$UID_NUM" "$plist" 2>/dev/null && return 0
     sleep 1
@@ -164,7 +171,7 @@ agent caddy "$(command -v caddy)" run --config "$STATE/Caddyfile" --adapter cadd
 if busy="$(homeport status 2>/dev/null | sed -n 's/^Working on: //p')" && [ -n "$busy" ]; then
   echo "Homeport is busy ($busy): it restarts as soon as that's finished"
 fi
-AGENT_WAIT=10500 agent homeport "$BREW_PREFIX/bin/homeport" serve
+AGENT_WAIT=10500 AGENT_EXIT=2100 agent homeport "$BREW_PREFIX/bin/homeport" serve
 
 # Started when it answers (its socket file can be left from before, so that alone doesn't say).
 for _ in $(seq 1 60); do homeport status >/dev/null 2>&1 && break; sleep 0.5; done
