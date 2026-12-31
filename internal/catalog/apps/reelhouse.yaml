@@ -1,10 +1,10 @@
 id: reelhouse
 name: Reelhouse
-description: "The household's own video site: upload videos of any kind, watch them being converted to play on every device, and edit or delete them."
+description: "The household's own video site: upload videos of any kind to play on every device, with albums, subtitles written on the server, trimming, highlights, watching together and share links."
 category: Media
 website: https://github.com/moreno001-create/reelhouse
 signIn: headers
-# Reelhouse looks after visitors without an account: a share link (/s/ and a secret; its page is in /open/) opens one video, and when it's
+# Reelhouse looks after visitors without an account: a share link (/s/ and a secret; its page is in /open/) opens one video or album, and when it's
 # public they can watch what isn't marked for accounts only.
 guests:
   paths: [/s/, /open/]
@@ -17,7 +17,18 @@ notes: |
   Videos live in the app's data folder, one folder each: video.mp4 is the one that plays, source is the uploaded file (when
   it was kept).
 
-  Share on a video makes a link that anyone can watch that one video with, without an account, until it's turned off.
+  Share on a video or an album makes a link that anyone can watch it with, without an account, until it's turned off or the
+  end date you give it. It can ask for a password.
+
+  Subtitles are written on the server when it has nothing else to do; the sound never leaves it. The first time, it downloads
+  a speech model (190 MB, from Hugging Face). Set REELHOUSE_SUBTITLES to "off" to leave them out.
+
+  Notifications (the bell, then Notifications) are turned on by each person on each device. They go through the browser's maker (Google, Apple,
+  Mozilla or Microsoft), encrypted. On an iPhone, add Reelhouse to the home screen first.
+
+  To add many videos at once, put them in the import folder in the app's data folder, then press "Add from a folder". Each folder in it can become
+  an album.
+
   "Anyone can open it" (Who can open it) lets everyone who finds the address watch every video, except the ones marked
   "Only people with an account". Uploading, editing and deleting always need an account.
 compose: |
@@ -33,6 +44,7 @@ compose: |
       environment:
         TZ: "{{.TimeZone}}"
         REELHOUSE_KEEP_FREE_GB: "20"
+        REELHOUSE_IMPORT_SHOWN: "{{.Data}}/data/import"
       volumes: ["{{.Data}}/data:/data"]
       depends_on:
         init: {condition: service_completed_successfully}
