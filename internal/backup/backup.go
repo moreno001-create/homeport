@@ -318,18 +318,7 @@ func (m *Manager) backUpTo(ctx context.Context, d state.BackupDestination, b sta
 			continue
 		}
 		fmt.Fprintf(w, "%s… ", a.Name)
-		// Paused while its files are read; unpaused whatever happens (pausing can half-work, and a container that
-		// wasn't paused just says so).
-		if !b.NoPause {
-			_, _ = m.Apps.ComposeOutput(ctx, a.ID, "pause")
-		}
-		err := snap("app:"+a.ID, m.Apps.Dir(a.ID))
-		if !b.NoPause {
-			if out, uerr := m.Apps.ComposeOutput(context.Background(), a.ID, "unpause"); uerr != nil && !strings.Contains(out, "not paused") {
-				log.Printf("Backup: unpausing %s: %v %s", a.ID, uerr, out)
-			}
-		}
-		if err != nil {
+		if err := m.paused(ctx, a.ID, b, func() error { return snap("app:"+a.ID, m.Apps.Dir(a.ID)) }); err != nil {
 			return total, fmt.Errorf("%s: %w", a.Name, err)
 		}
 	}
@@ -343,21 +332,42 @@ func (m *Manager) backUpTo(ctx context.Context, d state.BackupDestination, b sta
 	return total, nil
 }
 
+// paused runs f with an app paused while its files are read; it's unpaused whatever happens (pausing can half-work, and
+// a container that wasn't paused just says so).
+func (m *Manager) paused(ctx context.Context, id string, b state.Backup, f func() error) error {
+	if b.NoPause {
+		return f()
+	}
+	_, _ = m.Apps.ComposeOutput(ctx, id, "pause")
+	defer func() {
+		if out, err := m.Apps.ComposeOutput(context.Background(), id, "unpause"); err != nil && !strings.Contains(out, "not paused") {
+			log.Printf("Backup: unpausing %s: %v %s", id, err, out)
+		}
+	}()
+	return f()
+}
+
 // summary is how much a backup added, from restic's --json output.
 func summary(out []byte) int64 {
+	added, _ := summaryOf(out)
+	return added
+}
+
+// summaryOf is how much a backup added, and its id.
+func summaryOf(out []byte) (added int64, id string) {
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	var added int64
 	for sc.Scan() {
 		var s struct {
 			MessageType string `json:"message_type"`
 			DataAdded   int64  `json:"data_added"`
+			SnapshotID  string `json:"snapshot_id"`
 		}
 		if json.Unmarshal(sc.Bytes(), &s) == nil && s.MessageType == "summary" {
-			added = s.DataAdded
+			added, id = s.DataAdded, s.SnapshotID
 		}
 	}
-	return added
+	return added, id
 }
 
 // Snapshot is one backup of Homeport's settings or of one app.
@@ -479,7 +489,7 @@ func (m *Manager) Schedule(ctx context.Context) {
 		b := m.settings()
 		now := time.Now()
 		today := now.Format("2006-01-02")
-		if b.Time == "" || b.LastScheduled == today || now.Format("15:04") < b.Time || len(b.Destinations) == 0 {
+		if b.Time == "" || b.LastScheduled == today || now.Format("15:04") < b.Time || len(b.Destinations) == 0 || m.Running() != "" {
 			continue
 		}
 		_ = m.Store.Update(func(d *state.Data) error { d.Backup().LastScheduled = today; return nil })
@@ -488,6 +498,7 @@ func (m *Manager) Schedule(ctx context.Context) {
 			log.Printf("Daily backup: %v", err)
 		}
 		_ = os.WriteFile(filepath.Join(m.Dir, "last-backup.log"), logBuf.Bytes(), 0o600)
+		m.testDue(ctx)
 	}
 }
 

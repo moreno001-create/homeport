@@ -82,6 +82,10 @@ type User struct {
 	Groups     []string  `json:"groups,omitempty"`
 	Admin      bool      `json:"admin,omitempty"`
 	Created    time.Time `json:"created"`
+	// Apps are apps this person may open besides those of their groups.
+	Apps []string `json:"apps,omitempty"`
+	// Ends is when a guest account ends (none: it's not a guest).
+	Ends time.Time `json:"ends,omitzero"`
 	// Weather is where the portal's weather is for, and in which units.
 	Weather *WeatherPlace `json:"weather,omitempty"`
 	// Places are up to two more places for the weather (typed ones), and Clocks the world clock's time zones
@@ -120,9 +124,9 @@ type WeatherPlace struct {
 	Off   bool    `json:"off,omitempty"`   // weather hidden
 }
 
-// InGroup reports whether the user belongs to group g ("all" matches every user, "admins" every admin).
+// InGroup reports whether the user belongs to group g ("all" matches every user but guests, "admins" every admin).
 func (u User) InGroup(g string) bool {
-	if g == "all" || (g == "admins" && u.Admin) {
+	if (g == "all" && !u.Guest()) || (g == "admins" && u.Admin) {
 		return true
 	}
 	for _, x := range u.Groups {
@@ -209,6 +213,8 @@ type App struct {
 	// Unfinished is a job on the app that was cut off (Homeport stopped during it): "install", "update", "address",
 	// "move" (to another drive), "remove" or "remove-purge". Homeport finishes it when it starts again.
 	Unfinished string `json:"unfinished,omitempty"`
+	// Stopped: an admin stopped it (or a part of it) on purpose, so nobody is told that it's down.
+	Stopped bool `json:"stopped,omitempty"`
 	// Guests says that the app looks after visitors who aren't signed in itself (from its manifest, not kept here).
 	Guests bool `json:"-"`
 }
@@ -254,6 +260,11 @@ type data struct {
 	Sessions []Session      `json:"sessions"`
 	Refresh  []RefreshToken `json:"refresh,omitempty"`
 	Sharing  Sharing        `json:"sharing,omitempty"`
+	Invites  []Invite       `json:"invites,omitempty"`
+	Gone     []string       `json:"gone,omitempty"` // names of deleted users
+	Alerts   Alerts         `json:"alerts,omitzero"`
+
+	AutoUpdate AutoUpdate `json:"autoUpdate,omitzero"`
 }
 
 // Store is the server's state, safe for use from many goroutines.
@@ -398,6 +409,11 @@ type BackupDestination struct {
 	LastOK    bool      `json:"lastOK,omitempty"`
 	LastError string    `json:"lastError,omitempty"`
 	LastAdded int64     `json:"lastAdded,omitempty"` // bytes new in that backup
+	// The last test of it (reading a sample back).
+	LastTest  time.Time `json:"lastTest,omitzero"`
+	TestOK    bool      `json:"testOK,omitempty"`
+	TestError string    `json:"testError,omitempty"`
+	Tested    string    `json:"tested,omitempty"` // what was read back
 }
 
 func (v *Data) Users() []User {
@@ -424,6 +440,10 @@ func (v *Data) DeleteUser(name string) bool {
 			// Signed out everywhere.
 			v.d.Sessions = filter(v.d.Sessions, func(s Session) bool { return s.User != name })
 			v.d.Refresh = filter(v.d.Refresh, func(r RefreshToken) bool { return r.User != name })
+			v.d.Alerts.Devices = filter(v.d.Alerts.Devices, func(x AlertDevice) bool { return x.User != name })
+			if !v.WasUser(name) {
+				v.d.Gone = append(v.d.Gone, name)
+			}
 			return true
 		}
 	}
@@ -503,6 +523,7 @@ func (v *Data) DeleteApp(id string) bool {
 	n := len(v.d.Apps)
 	v.d.Apps = filter(v.d.Apps, func(a App) bool { return a.ID != id })
 	v.DeleteRefreshOfClient(id)
+	v.dropApp(id)
 	return len(v.d.Apps) != n
 }
 

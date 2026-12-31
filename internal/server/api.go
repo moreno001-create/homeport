@@ -110,6 +110,9 @@ func (s *Server) api(mux *http.ServeMux, guard func(http.HandlerFunc) http.Handl
 	s.updateRoutes(mux, guard)
 	s.maintenanceRoutes(mux, guard)
 	s.sharesRoutes(mux, guard)
+	s.inviteRoutes(mux, guard)
+	s.alertRoutes(mux, guard)
+	s.uptimeRoutes(mux, guard)
 }
 
 // MARK: AI helpers
@@ -374,6 +377,9 @@ type publicUser struct {
 	Admin       bool      `json:"admin"`
 	Created     time.Time `json:"created"`
 	TwoStep     bool      `json:"twoStep"`
+	Apps        []string  `json:"apps"`
+	Ends        string    `json:"ends,omitempty"` // a guest's last day
+	Ended       bool      `json:"ended,omitempty"`
 }
 
 func public(u state.User) publicUser {
@@ -381,7 +387,7 @@ func public(u state.User) publicUser {
 	if g == nil {
 		g = []string{}
 	}
-	return publicUser{u.Name, u.DisplayName, u.Email, g, u.Admin, u.Created, u.TwoStep()}
+	return publicUser{u.Name, u.DisplayName, u.Email, g, u.Admin, u.Created, u.TwoStep(), append([]string{}, u.Apps...), lastDay(u.Ends), u.Ended()}
 }
 
 type newUser struct {
@@ -391,7 +397,11 @@ type newUser struct {
 	Password    string   `json:"password"`
 	Groups      []string `json:"groups"`
 	Admin       bool     `json:"admin"`
+	Apps        []string `json:"apps"` // apps they may open besides their groups'
+	Ends        string   `json:"ends"` // a guest's last day ("2026-10-31"); "" for an account that isn't a guest's
 }
+
+var errGuestAdmin = errors.New("a guest account can't be an admin: take the end date off first")
 
 func (n newUser) build() (state.User, error) {
 	n.Name = strings.ToLower(strings.TrimSpace(n.Name))
@@ -405,6 +415,13 @@ func (n newUser) build() (state.User, error) {
 	if err != nil {
 		return state.User{}, err
 	}
+	ends, err := endOf(n.Ends)
+	if err != nil {
+		return state.User{}, err
+	}
+	if n.Admin && !ends.IsZero() {
+		return state.User{}, errGuestAdmin
+	}
 	hash, err := auth.HashPassword(n.Password)
 	if err != nil {
 		return state.User{}, err
@@ -413,7 +430,7 @@ func (n newUser) build() (state.User, error) {
 		n.DisplayName = n.Name
 	}
 	return state.User{Name: n.Name, DisplayName: strings.TrimSpace(n.DisplayName), Email: strings.TrimSpace(n.Email),
-		Password: hash, Groups: groups, Admin: n.Admin, Created: time.Now()}, nil
+		Password: hash, Groups: groups, Admin: n.Admin, Ends: ends, Created: time.Now()}, nil
 }
 
 func cleanGroups(in []string) ([]string, error) {
@@ -465,6 +482,9 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 		if _, exists := d.User(u.Name); exists {
 			return fmt.Errorf("there's already a user called %s", u.Name)
 		}
+		if u.Apps, err = knownApps(d, in.Apps); err != nil {
+			return err
+		}
 		d.AddUser(u)
 		return nil
 	})
@@ -484,7 +504,9 @@ func (s *Server) changeUser(w http.ResponseWriter, r *http.Request) {
 		Groups      *[]string `json:"groups"`
 		Admin       *bool     `json:"admin"`
 		// ResetTwoStep turns off someone's two-step sign-in (a lost phone and no recovery codes left).
-		ResetTwoStep bool `json:"resetTwoStep"`
+		ResetTwoStep bool      `json:"resetTwoStep"`
+		Apps         *[]string `json:"apps"`
+		Ends         *string   `json:"ends"` // a guest's last day; "" makes it an ordinary account
 	}
 	if err := decode(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -512,6 +534,25 @@ func (s *Server) changeUser(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return state.ErrNotFound
 		}
+		ends, admin, apps := u.Ends, u.Admin, u.Apps
+		if in.Ends != nil && *in.Ends != lastDay(u.Ends) {
+			var err error
+			if ends, err = endOf(*in.Ends); err != nil {
+				return err
+			}
+		}
+		if in.Admin != nil {
+			admin = *in.Admin
+		}
+		if admin && !ends.IsZero() {
+			return errGuestAdmin
+		}
+		if in.Apps != nil {
+			var err error
+			if apps, err = knownApps(d, *in.Apps); err != nil {
+				return err
+			}
+		}
 		if in.Admin != nil && !*in.Admin && u.Admin && countAdmins(d) == 1 {
 			return errors.New("this is the only admin; make someone else an admin first")
 		}
@@ -528,9 +569,7 @@ func (s *Server) changeUser(w http.ResponseWriter, r *http.Request) {
 		if in.Groups != nil {
 			u.Groups = groups
 		}
-		if in.Admin != nil {
-			u.Admin = *in.Admin
-		}
+		u.Admin, u.Ends, u.Apps = admin, ends, apps
 		if hash != "" {
 			u.Password = hash
 			d.DeleteSessionsOf(name) // a new password signs them out everywhere

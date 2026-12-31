@@ -15,7 +15,7 @@ async function api(method, path, body) {
   if (res.status === 401) { location.href = "/login?return=/admin"; throw new Error("Signed out"); }
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status });
   return data;
 }
 
@@ -69,6 +69,22 @@ const views = {
       systemCard(),
     ];
     function stat(n, label, href) { return h("a", { class: "stat", href, style: null }, h("b", {}, n), h("span", { class: "muted" }, label)); }
+  },
+
+  async alerts() {
+    const [a, u, here] = await Promise.all([api("GET", "/alerts"), api("GET", "/uptime"), thisDevice().catch(() => null)]);
+    return [
+      h("div", { class: "head" }, h("h1", {}, "Alerts and uptime")),
+      a.open.length ? h("div", { class: "card stack" }, h("h2", {}, "Wrong now"), h("ul", { class: "checks" }, a.open.map(x => h("li", {},
+        h("span", { class: "tick bad", "aria-hidden": "true" }, "✗"),
+        h("div", {}, h("b", {}, x.title), h("div", { class: "muted small" }, x.detail), h("div", { class: "muted small" }, "Since " + new Date(x.since).toLocaleString())))))) : null,
+      alertsCard(a, here),
+      h("div", { class: "head" }, h("h2", {}, "Uptime"), u.last ? h("span", { class: "muted small" }, "Looked at " + new Date(u.last).toLocaleTimeString()) : null),
+      u.apps.length ? u.apps.map(uptimeRow) : h("p", { class: "muted" }, u.last ? "No apps yet." : "Homeport starts looking a few minutes after it starts."),
+      u.off.length ? h("details", { class: "card" }, h("summary", {}, "When nobody was looking"),
+        h("p", { class: "muted small" }, "The server was off or asleep, or Homeport wasn't running. It counts neither as up nor as down."),
+        h("ul", { class: "spans small" }, u.off.map(s => h("li", {}, new Date(s.from).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) + ", for " + minutesText(Math.round((new Date(s.to) - new Date(s.from)) / 60000)))))) : null,
+    ];
   },
 
   // (systemCard fills itself in: reading the machine takes a moment.)
@@ -250,10 +266,14 @@ const views = {
         h("div", { class: "head" }, h("div", {}, h("h3", {}, d.name), h("div", { class: "muted small" }, kindName[d.kind] + " · " + d.where)), status),
         d.lastRun ? h("p", { class: "small" }, "Last: " + when(d.lastRun) + (d.lastOK ? " · " + sizeText(d.lastAdded) + " new" : "")) : null,
         d.lastError ? h("p", { class: "error small" }, d.lastError) : null,
+        d.lastTest ? h("p", { class: "small" }, h("span", { class: "pill " + (d.testOK ? "done" : "failed") }, d.testOK ? "can be read" : "test failed"), " ",
+          h("span", { class: "muted" }, "Tested " + when(d.lastTest) + (d.testOK ? ": read back " + d.tested : ""))) : null,
+        d.testError ? h("p", { class: "error small" }, d.testError) : null,
         h("label", { class: "check" }, off, "In the daily backup"),
         h("div", { class: "row" },
           h("button", { onclick: () => runJob("Backing up to " + d.name, () => api("POST", "/backup/run", { destination: d.id })) }, "Back up now"),
           h("button", { onclick: () => snapshotsDialog(d, b.apps) }, "Backups and restore"),
+          h("button", { disabled: !d.lastOK, onclick: () => runJob("Testing the backups at " + d.name, () => api("POST", "/backup/test", { destination: d.id })) }, "Test"),
           h("button", { class: "danger", onclick: async () => {
             if (!confirm("Stop backing up to " + d.name + "? The backups already there stay there.")) return;
             try { await api("DELETE", "/backup/destinations/" + d.id); route(); } catch (err) { toast(err.message); }
@@ -268,6 +288,7 @@ const views = {
         h("p", {}, "Every backup is encrypted with this password before it leaves the server. ", h("b", {}, "Keep a copy somewhere else"), " (a password manager): if this server is lost, the backups can only be read with it."),
         h("div", { class: "row pw" }, password, showPw, copyPw)),
       h("div", { class: "head" }, h("h2", {}, "Where backups go"), h("button", { onclick: () => destinationDialog(b) }, "Add a place")),
+      b.destinations.length ? h("p", { class: "muted small" }, "Once a week Homeport reads a sample of each place's newest backups back, to know that they can be restored.") : null,
       b.destinations.length ? h("div", { class: "stack" }, destCards) : h("p", { class: "muted" }, "Nowhere yet: add a NAS or SSH server, S3 storage, another Homeport, or a drive."),
       settings,
       b.lastLog ? h("details", { class: "card" }, h("summary", {}, "The last daily backup (" + (b.lastScheduled || "") + ")"), h("pre", { class: "log" }, b.lastLog)) : null,
@@ -473,7 +494,7 @@ const views = {
 
   // Maintenance: Homeport's own updates, the system's (Ubuntu's packages) and the apps', and old versions' disk space.
   async maintenance() {
-    const m = await api("GET", "/maintenance");
+    const [m, auto] = await Promise.all([api("GET", "/maintenance"), api("GET", "/maintenance/auto")]);
     const sys = m.system;
     const done = j => { if (j) route(); };
     const at = d => new Date(d).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -542,7 +563,7 @@ const views = {
         } }, "Free disk space")),
       h("p", { class: "muted small" }, "Free disk space removes the old versions updates leave behind."));
 
-    return [h("div", { class: "head" }, h("h1", {}, "Maintenance")), updateCard(), sysCard, appsCard];
+    return [h("div", { class: "head" }, h("h1", {}, "Maintenance")), updateCard(), sysCard, appsCard, autoCard(auto, done)];
 
     async function restart() {
       if (!confirm("Restart the server now? Every app and this page are away for a few minutes.")) return;
@@ -630,20 +651,30 @@ const views = {
   },
 
   async users() {
-    const users = await api("GET", "/users");
+    const [users, invites, apps] = await Promise.all([api("GET", "/users"), api("GET", "/invites"), api("GET", "/apps")]);
+    const appName = id => (apps.find(a => a.id === id) || { name: id }).name;
     return [
-      h("div", { class: "head" }, h("h1", {}, "Users"), h("button", { class: "primary", onclick: () => userDialog() }, "Add a user")),
+      h("div", { class: "head" }, h("h1", {}, "Users"), h("div", { class: "row" },
+        h("button", { onclick: () => inviteDialog(apps) }, "Invite someone"), h("button", { class: "primary", onclick: () => userDialog(null, apps) }, "Add a user"))),
       h("div", { class: "list" }, h("table", {},
-        h("thead", {}, h("tr", {}, ["Name", "Groups", "Email", "Added", ""].map(t => h("th", {}, t)))),
+        h("thead", {}, h("tr", {}, ["Name", "Groups and apps", "Email", "Added", ""].map(t => h("th", {}, t)))),
         h("tbody", {}, users.map(u => h("tr", {},
-          h("td", {}, h("b", {}, u.displayName), h("div", { class: "muted small" }, u.name, u.admin ? " · admin" : "")),
-          h("td", {}, u.groups.join(", ") || h("span", { class: "muted" }, "none")),
+          h("td", {}, h("b", {}, u.displayName), h("div", { class: "muted small" }, u.name, u.admin ? " · admin" : ""),
+            u.ends ? h("span", { class: "pill " + (u.ended ? "failed" : "partly") }, u.ended ? "guest, ended " + dayText(u.ends) : "guest until " + dayText(u.ends)) : null),
+          h("td", {}, opensText(u, appName)),
           h("td", {}, u.email || ""),
           h("td", {}, when(u.created)),
           h("td", { class: "actions" },
-            h("button", { onclick: () => userDialog(u) }, "Edit"),
+            h("button", { onclick: () => userDialog(u, apps) }, "Edit"),
             h("button", { class: "danger", onclick: () => confirmDialog("Delete " + u.name + "?", "They're signed out everywhere and can't sign in again. Their data inside apps stays.", "Delete", async () => { await api("DELETE", "/users/" + u.name); toast("Deleted " + u.name); }) }, "Delete"))))))),
-      h("p", { class: "muted small" }, "Groups decide who can open which app. \"All users\" and \"Admins\" are built in."),
+      h("p", { class: "muted small" }, "Groups decide who can open which app. \"All users\" and \"Admins\" are built in. A guest only opens the apps chosen for them and those of their groups, not the ones for all users, until their last day."),
+      invites.length ? [h("h2", {}, "Invitations"), h("div", { class: "list" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["For", "Groups and apps", "Works until", ""].map(t => h("th", {}, t)))),
+        h("tbody", {}, invites.map(i => h("tr", {},
+          h("td", {}, h("b", {}, i.note || "Someone"), h("div", { class: "muted small" }, "from " + i.by), i.ends ? h("span", { class: "pill partly" }, "guest until " + dayText(i.ends)) : null),
+          h("td", {}, opensText(i, appName)),
+          h("td", {}, when(i.expires)),
+          h("td", { class: "actions" }, h("button", { class: "danger", onclick: () => confirmDialog("Withdraw this invitation?", "The link stops working. You can make a new one.", "Withdraw", async () => { await api("DELETE", "/invites/" + i.id); toast("Withdrawn"); }) }, "Withdraw")))))))] : null,
     ];
   },
 
@@ -1180,7 +1211,7 @@ function updateCard() {
         : info.error ? null : h("p", { class: "muted small" }, "It's up to date."),
       info.test && newer(info.test.tag, info.current) ? h("label", { class: "check small" }, tests, "Offer test builds too (" + info.test.tag + ")") : null,
       h("div", {}, again),
-    ].flat().filter(x => x != null && x !== false));
+    ].flat(2).filter(x => x != null && x !== false));
   };
   tests.addEventListener("change", () => {
     try { localStorage.setItem("homeport-test-builds", tests.checked ? "1" : ""); } catch { /* private window */ }
@@ -1218,6 +1249,113 @@ function updateCard() {
     setTimeout(poll, 2000);
   }
   return card;
+}
+
+// autoCard: updating apps at night, by itself.
+function autoCard(a, done) {
+  const time = h("input", { type: "time", value: a.time || "04:00" });
+  const on = h("input", { type: "checkbox", checked: !!a.time, disabled: !a.backups && !a.time });
+  const boxes = a.apps.map(x => ({ id: x.id, name: x.name, box: h("input", { type: "checkbox", checked: !a.skip.includes(x.id) }) }));
+  const pill = { updated: ["done", "updated"], back: ["partly", "went back"], failed: ["failed", "not updated"], skipped: ["", "left alone"] };
+  return h("form", { class: "card stack", onsubmit: async e => {
+    e.preventDefault();
+    try { await api("PUT", "/maintenance/auto", { time: on.checked ? time.value : "", skip: boxes.filter(b => !b.box.checked).map(b => b.id) }); toast("Saved"); } catch (err) { toast(err.message); }
+  } },
+    h("h2", {}, "Update apps at night"),
+    h("p", {}, "Each app with a newer version is backed up, updated and watched. If it doesn't start, it goes back to the version before, with the data from that backup."),
+    a.backups ? null : h("p", { class: "muted" }, "It needs a backup to go back to: ", h("a", { href: "#backups" }, "add a place on the Backups page"), " first."),
+    h("label", { class: "check" }, on, "Update apps by themselves"),
+    h("div", { class: "row" }, h("label", {}, "Every night at", time)),
+    boxes.length ? h("fieldset", { class: "apps-pick" }, h("legend", {}, "Apps to update"), boxes.map(b => h("label", { class: "check" }, b.box, b.name))) : null,
+    h("div", { class: "row" }, h("button", { class: "primary", type: "submit" }, "Save"),
+      a.backups ? h("button", { type: "button", disabled: a.running, onclick: () => {
+        if (confirm("Update the apps now, the way it's done at night? Each is away for some minutes.")) runJob("Updating apps", () => api("POST", "/maintenance/auto/run")).then(done);
+      } }, a.running ? "Updating…" : "Do it now") : null),
+    a.results.length ? h("details", {}, h("summary", { class: "small" }, "The last updates"), h("ul", { class: "spans" }, a.results.slice(0, 20).map(x => h("li", {},
+      h("div", {}, h("span", { class: "pill " + pill[x.outcome][0] }, pill[x.outcome][1]), " ", h("b", {}, x.name), " ", h("span", { class: "muted small" }, new Date(x.when).toLocaleString())),
+      x.detail ? h("div", { class: "muted small" }, x.detail) : null)))) : null);
+}
+
+// MARK: Alerts and uptime
+
+const canPush = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const minutesText = n => n < 1 ? "less than a minute" : n < 120 ? n + (n === 1 ? " minute" : " minutes") : n < 2880 ? Math.round(n / 60) + " hours" : Math.round(n / 1440) + " days";
+
+function browserName() {
+  const ua = navigator.userAgent;
+  const what = /Edg\//.test(ua) ? "Edge" : /Firefox|FxiOS/.test(ua) ? "Firefox" : /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "A browser";
+  const on = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "a Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  return what + (on ? " on " + on : "");
+}
+
+// subscribe turns alerts on for this browser.
+async function subscribe(key, tries = 3) {
+  if (await Notification.requestPermission() !== "granted") throw new Error("Your browser doesn't allow notifications for this page. You can change that in its settings.");
+  let reg;
+  try { await navigator.serviceWorker.register("/worker.js", { scope: "/admin" }); reg = await navigator.serviceWorker.ready; }
+  catch { throw new Error("The browser didn't start the panel's helper. It needs an address whose certificate the browser trusts."); }
+  let sub = await reg.pushManager.getSubscription();
+  try { sub = sub || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }); }
+  catch { throw new Error("The browser's notification service can't be reached."); }
+  const j = sub.toJSON();
+  try { return (await api("POST", "/alerts/device", { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, name: browserName() })).id; }
+  catch (err) {
+    await sub.unsubscribe();
+    // Google's service sometimes refuses an address it just gave out; a new one works.
+    if (err.status === 410 && tries > 1) return subscribe(key, tries - 1);
+    throw err;
+  }
+}
+
+async function thisDevice() {
+  if (!canPush()) return null;
+  const sub = await (await navigator.serviceWorker.getRegistration("/admin"))?.pushManager.getSubscription();
+  if (!sub) return null;
+  const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sub.endpoint)));
+  return { sub, id: [...sum.slice(0, 8)].map(b => b.toString(16).padStart(2, "0")).join("") };
+}
+
+function alertsCard(a, here) {
+  const mine = here && a.devices.some(d => d.id === here.id);
+  const act = (fn, done) => async e => { e.target.disabled = true; try { await fn(); toast(done); route(); } catch (err) { toast(err.message); e.target.disabled = false; } };
+  const ntfy = h("input", { type: "url", value: a.ntfy, placeholder: "https://ntfy.sh/a-topic-nobody-guesses" });
+  const phone = /iPhone|iPad/.test(navigator.userAgent);
+  return h("div", { class: "card stack" },
+    h("h2", {}, "Alerts"),
+    h("p", {}, "When an app stops, a drive fills up, a backup or an update at night doesn't work, or a certificate is about to run out. You're told once, and again when it's over."),
+    a.devices.length ? h("ul", { class: "spans" }, a.devices.map(d => h("li", { class: "head" },
+      h("div", {}, h("b", {}, d.name), here && d.id === here.id ? " (this one)" : "", h("div", { class: "muted small" }, d.user + ", since " + when(d.added))),
+      h("button", { onclick: act(async () => { await api("DELETE", "/alerts/device/" + d.id); if (here && d.id === here.id) await here.sub.unsubscribe(); }, "Turned off") }, "Turn off")))) : null,
+    canPush()
+      ? mine ? null : h("div", {}, h("button", { class: "primary", onclick: act(() => subscribe(a.key), "Alerts are on for this device") }, "Turn on for this device"))
+      : h("p", { class: "muted" }, phone ? "On an iPhone or iPad, first add this page to the home screen (Share, then Add to Home Screen), open it from there and turn alerts on."
+        : "This browser can't show alerts for this page. It needs an https address whose certificate the browser trusts."),
+    h("form", { class: "stack", onsubmit: async e => {
+      e.preventDefault();
+      try { await api("PUT", "/alerts/ntfy", { address: ntfy.value.trim() }); toast(ntfy.value.trim() ? "Saved, and a first message is on its way" : "Turned off"); route(); } catch (err) { toast(err.message); }
+    } },
+      h("label", {}, "An ntfy topic that gets them too (optional)", ntfy),
+      h("p", { class: "muted small" }, "Anyone who knows a topic on a public ntfy server can read it, and the alerts name your apps and drives."),
+      h("div", { class: "row" }, h("button", { type: "submit" }, "Save"),
+        a.devices.length || a.ntfy ? h("button", { type: "button", onclick: async () => {
+          try { const r = await api("POST", "/alerts/test"); toast(r.failed.length ? "Didn't arrive: " + r.failed.join("; ") : "Sent to " + r.sent + (r.sent === 1 ? " place" : " places")); } catch (err) { toast(err.message); }
+        } }, "Send a test") : null)));
+}
+
+const whyText = { stopped: "stopped", "partly running": "only partly running", unknown: "Docker didn't answer", purpose: "stopped on purpose" };
+
+function uptimeRow(a) {
+  const state = { up: ["running", "up"], down: ["failed", "down"], purpose: ["home", "stopped on purpose"], unknown: ["unknown", "not known"] }[a.state];
+  const cls = d => !d.watched ? "none" : !d.down ? "up" : d.down * 20 >= d.watched ? "bad" : "some";
+  const say = d => dayText(d.day) + ": " + (!d.watched ? "not looked at" : d.down ? "down for " + minutesText(d.down) : "no trouble");
+  const up = a.up < 0 ? "" : (a.up >= 99.995 ? "100" : (Math.floor(a.up * 100) / 100).toFixed(2)) + "% up";
+  return h("div", { class: "card stack" },
+    h("div", { class: "head" }, h("h3", {}, a.name), h("div", {}, h("span", { class: "muted small" }, up), " ", h("span", { class: "pill " + state[0] }, state[1]))),
+    h("div", { class: "days", role: "img", "aria-label": a.name + ", the last 30 days: " + (a.down ? "down for " + minutesText(a.down) + " in all" : "no trouble") }, a.days.map(d => h("span", { class: cls(d), title: say(d) }))),
+    h("div", { class: "head muted small" }, h("span", {}, "30 days ago"), h("span", {}, "today")),
+    a.spans.length ? h("details", {}, h("summary", { class: "small" }, "When it was down"), h("ul", { class: "spans small" }, a.spans.map(s => h("li", {},
+      new Date(s.from).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }), ": ", whyText[s.why] || s.why,
+      s.to ? " for " + minutesText(Math.round((new Date(s.to) - new Date(s.from)) / 60000)) : ", since then")))) : null);
 }
 
 // MARK: Check and fix
@@ -1556,8 +1694,67 @@ function removeDialog(a) {
     h("div", { class: "buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), h("button", { class: "danger", type: "submit" }, "Remove"))));
 }
 
-function userDialog(u) {
+const dayText = d => new Date(d + "T12:00").toLocaleDateString(undefined, { dateStyle: "medium" });
+
+function opensText(x, appName) {
+  const parts = [x.groups.join(", "), x.apps.map(appName).join(", ")].filter(Boolean);
+  return parts.length ? parts.map((p, i) => h("div", { class: i ? "small" : "" }, p)) : h("span", { class: "muted" }, "none");
+}
+
+// appsPick is a box for each app, to choose what someone may open.
+function appsPick(apps, chosen, legend) {
+  const boxes = apps.map(a => ({ id: a.id, name: a.name, box: h("input", { type: "checkbox", checked: chosen.includes(a.id) }) }));
+  return { el: boxes.length ? h("fieldset", { class: "apps-pick" }, h("legend", {}, legend), boxes.map(b => h("label", { class: "check" }, b.box, b.name))) : null,
+    value: () => boxes.filter(b => b.box.checked).map(b => b.id) };
+}
+
+// guestUntil is the choice of a guest account and its last day.
+function guestUntil(ends) {
+  const iso = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const week = new Date(); week.setDate(week.getDate() + 7);
+  const last = h("input", { type: "date", value: ends || iso(week), min: ends && ends < iso(new Date()) ? ends : iso(new Date()) });
+  const row = h("label", { hidden: !ends }, "Last day", last);
+  const on = h("input", { type: "checkbox", checked: !!ends, onchange: () => { row.hidden = !on.checked; last.disabled = !on.checked; } });
+  last.disabled = !ends;
+  return { el: [h("label", { class: "check" }, on, "Guest: only opens the apps chosen here, until a day you set"), row], value: () => on.checked ? last.value : "" };
+}
+
+function inviteDialog(apps) {
+  const note = h("input", { maxlength: "100", placeholder: "Dave" });
+  const groups = h("input", { placeholder: "family, work" });
+  const pick = appsPick(apps, [], "Apps they may open"), guest = guestUntil("");
+  const days = h("select", {}, [[1, "1 day"], [3, "3 days"], [7, "7 days"], [30, "30 days"]].map(([v, t]) => h("option", { value: v, selected: v === 7 }, t)));
+  openDialog(h("form", { method: "dialog", onsubmit: async e => {
+    e.preventDefault();
+    try {
+      const i = await api("POST", "/invites", { note: note.value.trim(), groups: splitGroups(groups.value), apps: pick.value(), ends: guest.value(), days: +days.value });
+      const link = h("input", { value: i.link, readonly: true, onfocus: e => e.target.select(), "aria-label": "The invitation's link" });
+      openLink(i, link);
+    } catch (err) { toast(err.message); }
+  } },
+    h("h2", {}, "Invite someone"),
+    h("p", {}, "You get a link that works once. Whoever opens it chooses their own user name and password; what they may open is what you choose here. They're never an admin."),
+    h("label", {}, "Who it's for (only you see this)", note),
+    h("label", {}, "Groups (comma-separated)", groups),
+    pick.el, guest.el,
+    h("label", {}, "The link works for", days),
+    h("div", { class: "buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), h("button", { class: "primary", type: "submit" }, "Make the link"))));
+
+  function openLink(i, link) {
+    dialog.replaceChildren(h("div", { class: "body" },
+      h("h2", {}, "Send this link to " + (i.note || "them")),
+      link,
+      h("p", { class: "muted small" }, "It works once, until " + new Date(i.expires).toLocaleString() + ". It isn't shown again: anyone who has it can join in their place, so send it to them alone."),
+      h("div", { class: "buttons" },
+        navigator.share ? h("button", { onclick: () => navigator.share({ url: i.link }).catch(() => {}) }, "Share") : null,
+        h("button", { onclick: async () => { try { await navigator.clipboard.writeText(i.link); toast("Copied the link"); } catch { link.select(); toast("Couldn't copy: copy it from the box"); } } }, "Copy"),
+        h("button", { class: "primary", onclick: () => { dialog.close(); route(); } }, "Done"))));
+  }
+}
+
+function userDialog(u, apps) {
   const editing = !!u;
+  const pick = appsPick(apps, u ? u.apps : [], "Apps they may open besides their groups'"), guest = guestUntil(u ? u.ends : "");
   const name = h("input", { value: u ? u.name : "", required: !editing, disabled: editing, autocapitalize: "none", spellcheck: "false" });
   const display = h("input", { value: u ? u.displayName : "" });
   const email = h("input", { type: "email", value: u ? u.email || "" : "" });
@@ -1567,7 +1764,7 @@ function userDialog(u) {
   const reset2 = h("input", { type: "checkbox" });
   openDialog(h("form", { method: "dialog", onsubmit: async e => {
     e.preventDefault();
-    const body = { displayName: display.value.trim(), email: email.value.trim(), groups: splitGroups(groups.value), admin: admin.checked };
+    const body = { displayName: display.value.trim(), email: email.value.trim(), groups: splitGroups(groups.value), admin: admin.checked, apps: pick.value(), ends: guest.value() };
     if (reset2.checked) body.resetTwoStep = true;
     if (password.value) body.password = password.value;
     try {
@@ -1582,7 +1779,9 @@ function userDialog(u) {
     h("label", {}, "Email", email),
     h("label", {}, editing ? "New password (leave empty to keep it)" : "Password (at least 10 characters)", password),
     h("label", {}, "Groups (comma-separated)", groups),
+    pick.el,
     h("label", { class: "check" }, admin, "Admin (can use this panel)"),
+    guest.el,
     editing && u.twoStep ? h("label", { class: "check" }, reset2, "Turn off their two-step sign-in (a lost phone and no recovery codes): their codes and passkeys are removed and they're signed out") : null,
     h("div", { class: "buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), h("button", { class: "primary", type: "submit" }, editing ? "Save" : "Add"))));
 }
@@ -2039,5 +2238,7 @@ async function route() {
   } catch (err) { toast(err.message); }
   document.getElementById("look-spot")?.replaceChildren(lookPicker());
   window.addEventListener("hashchange", route);
+  // An alert was pressed while the panel was open.
+  navigator.serviceWorker?.addEventListener("message", e => { if (e.data?.go === "#alerts") { if (location.hash === e.data.go) route(); else location.hash = e.data.go; } });
   route();
 })();

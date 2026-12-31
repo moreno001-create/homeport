@@ -50,6 +50,9 @@ type pageData struct {
 	Hide      map[string]bool
 	// The second step of signing in: what this person has set up.
 	TOTP, PasskeysHere bool
+	// An invitation that works, the last day of the guest account it makes ("" when it isn't one), and the name typed.
+	Invite             bool
+	Until, DisplayName string
 }
 
 var pages = template.Must(template.New("").Funcs(template.FuncMap{
@@ -88,6 +91,27 @@ var pages = template.Must(template.New("").Funcs(template.FuncMap{
   <p class="muted small">One sign-in for every app on this server.</p>
 </main>
 <script src="/assets/login.js" defer></script>
+{{template "foot" .}}{{end}}
+
+{{define "invite"}}{{template "head" .}}
+<main class="narrow">
+  <div class="brand"><span class="mark" aria-hidden="true"></span><span>{{.Main}}</span></div>
+  {{if .Invite}}<form class="card stack" method="post">
+    <h1>You're invited</h1>
+    <p>Choose how you'll sign in here. It's one sign-in for every app you may open.{{with .Until}} It works until {{.}}.{{end}}</p>
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+    <label>Your name<input name="displayName" autocomplete="name" maxlength="100" required value="{{.DisplayName}}" autofocus></label>
+    <label>User name<input name="name" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="2" maxlength="32" required value="{{.Name}}" aria-describedby="name-help"></label>
+    <p class="muted small" id="name-help">Lowercase letters, digits, dots and dashes. It can't be changed later.</p>
+    <label>Password (at least 10 characters)<input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="200" required></label>
+    <label>The same password again<input name="again" type="password" autocomplete="new-password" minlength="10" maxlength="200" required></label>
+    <button class="primary" type="submit">Make my account</button>
+  </form>{{else}}<div class="card stack">
+    <h1>Invitation</h1>
+    <p class="error" role="alert">{{.Error}}</p>
+    <p class="small"><a href="/login">Sign in instead</a></p>
+  </div>{{end}}
+</main>
 {{template "foot" .}}{{end}}
 
 {{define "secondstep"}}{{template "head" .}}

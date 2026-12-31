@@ -186,6 +186,7 @@ pre.log { margin: 0; max-height: 320px; overflow: auto; background: var(--soft);
   .side { border-right: 0; border-bottom: 1px solid var(--line); gap: 10px; }
   .side .foot { display: none; }
   .side nav { grid-auto-flow: column; overflow-x: auto; }
+  .side nav a { white-space: nowrap; }
   .content { padding: 20px 16px 48px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
@@ -641,3 +642,11 @@ button.link { background: none; border: 0; padding: 0; color: inherit; text-deco
 pre.codes { columns: 2; font-size: 15px; padding: 12px; border-radius: 8px; background: rgba(127,127,127,.1); }
 img.qr { width: 200px; height: 200px; image-rendering: pixelated; background: #fff; padding: 6px; border-radius: 8px; align-self: center; }
 .notice { background: rgba(37,99,235,.12); padding: 8px 10px; border-radius: 8px; }
+
+/* Alerts and uptime */
+.spans { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; overflow-wrap: anywhere; }
+.days { display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 2px; }
+.days span { height: 26px; border-radius: 2px; background: var(--ok); }
+.days .none { background: var(--soft); border: 1px solid var(--line); }
+.days .some { background: linear-gradient(to top, var(--warn) 50%, var(--ok) 50%); }
+.days .bad { background: var(--bad); }

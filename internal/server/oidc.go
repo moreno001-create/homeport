@@ -222,19 +222,19 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			u, exists = *x, true
 		}
 	})
-	if !exists || !canOpen(u, app) {
+	if !exists || u.Ended() || !canOpen(u, app) {
 		te(http.StatusBadRequest, "invalid_grant", "this account may no longer use the app")
 		return
 	}
 	now := time.Now()
 	access, err := s.Signer.Sign(map[string]any{"iss": s.issuer(), "sub": u.Name, "aud": app.ID, "client_id": app.ID,
-		"scope": scope, "iat": now.Unix(), "exp": now.Add(accessLife).Unix(), "typ": "access"})
+		"scope": scope, "iat": now.Unix(), "exp": u.Until(now.Add(accessLife)).Unix(), "typ": "access"})
 	if err != nil {
 		te(http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
 	idc := s.claims(u, scope)
-	idc["iss"], idc["aud"], idc["iat"], idc["exp"], idc["auth_time"] = s.issuer(), app.ID, now.Unix(), now.Add(idLife).Unix(), authTime.Unix()
+	idc["iss"], idc["aud"], idc["iat"], idc["exp"], idc["auth_time"] = s.issuer(), app.ID, now.Unix(), u.Until(now.Add(idLife)).Unix(), authTime.Unix()
 	idc["azp"] = app.ID
 	if nonce != "" {
 		idc["nonce"] = nonce
@@ -246,14 +246,14 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	}
 	refresh := auth.NewToken()
 	err = s.Store.Update(func(d *state.Data) error {
-		d.AddRefresh(state.RefreshToken{Hash: auth.TokenHash(refresh), User: u.Name, Client: app.ID, Scope: scope, AuthTime: authTime, Expires: now.Add(refreshLife)})
+		d.AddRefresh(state.RefreshToken{Hash: auth.TokenHash(refresh), User: u.Name, Client: app.ID, Scope: scope, AuthTime: authTime, Expires: u.Until(now.Add(refreshLife))})
 		return nil
 	})
 	if err != nil {
 		te(http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(accessLife.Seconds()),
+	writeJSON(w, http.StatusOK, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(u.Until(now.Add(accessLife)).Sub(now).Seconds()),
 		"id_token": idToken, "refresh_token": refresh, "scope": scope})
 }
 
@@ -302,12 +302,12 @@ func (s *Server) userinfo(w http.ResponseWriter, r *http.Request) {
 	var u state.User
 	var ok bool
 	s.Store.Read(func(d *state.Data) {
-		if x, found := d.User(name); found {
+		if x, found := d.User(name); found && !x.Ended() {
 			u, ok = *x, true
 		}
 	})
 	if !ok {
-		writeError(w, http.StatusUnauthorized, errors.New("this account no longer exists"))
+		writeError(w, http.StatusUnauthorized, errors.New("this account no longer exists, or has ended"))
 		return
 	}
 	writeJSON(w, http.StatusOK, s.claims(u, scope))

@@ -68,6 +68,10 @@ func (s *Server) aiUser(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, errors.New("sign in first"))
 			return
 		}
+		if u.Guest() {
+			writeError(w, http.StatusForbidden, errors.New("guests can't use the AI page"))
+			return
+		}
 		if r.Method != http.MethodGet && r.Header.Get("X-Homeport") != "1" {
 			writeError(w, http.StatusForbidden, errors.New("missing X-Homeport header"))
 			return
@@ -87,9 +91,17 @@ func (s *Server) aiAdmin(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) aiPage(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.sessionUser(r); !ok {
+	u, _, ok := s.sessionUser(r)
+	if !ok {
 		back := "https://" + hostWithPort(r) + "/" // with its port (8443 from the internet), or the way back would miss it
 		http.Redirect(w, r, "https://"+s.address(s.settings().MainDomain)+"/sso/continue?return="+url.QueryEscape(back), http.StatusFound)
+		return
+	}
+	if u.Guest() {
+		main := s.settings().MainDomain
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		renderPage(w, "denied", pageData{Title: "Not allowed", User: &u, Main: main, MainAddr: s.address(main), App: &state.App{Name: "the AI page"}})
 		return
 	}
 	b, err := webFiles.ReadFile("web/ai.html")

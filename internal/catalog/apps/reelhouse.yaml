@@ -1,6 +1,6 @@
 id: reelhouse
 name: Reelhouse
-description: "The household's own video site: upload videos of any kind to play on every device, with albums, subtitles written on the server, trimming, highlights, watching together and share links."
+description: "The household's own video site: upload videos of any kind to play on every device, with albums, series, subtitles written and translated on the server, a hidden section, a kids' profile, trimming, highlights, watching together and share links."
 category: Media
 website: https://github.com/moreno001-create/reelhouse
 signIn: headers
@@ -8,6 +8,8 @@ signIn: headers
 # public they can watch what isn't marked for accounts only.
 guests:
   paths: [/s/, /open/]
+secrets: [video_chip]
+videoChip: {secret: video_chip, folder: data}
 notes: |
   Everyone you let in can watch and upload. People can edit and delete their own videos; admins can do it for all of them.
 
@@ -21,7 +23,17 @@ notes: |
   end date you give it. It can ask for a password.
 
   Subtitles are written on the server when it has nothing else to do; the sound never leaves it. The first time, it downloads
-  a speech model (190 MB, from Hugging Face). Set REELHOUSE_SUBTITLES to "off" to leave them out.
+  a speech model (190 MB, from Hugging Face). Set REELHOUSE_SUBTITLES to "off" to leave them out. English translations need nothing more;
+  other languages are made by the local model of Homeport's assistant (Settings, Assistant chat), when there is one. After changing that, press Update on
+  this app.
+
+  Hidden (in the menu) is a section with a password of its own, which an admin sets there. Until it's opened its videos are nowhere on the site,
+  for admins too. The files in the data folder aren't encrypted.
+
+  Kids (in the menu, for admins): choose who's a child, and which videos they may watch.
+
+  On a Mac, videos are converted on its video chip, which is faster and leaves the processor free. Homeport installs ffmpeg with Homebrew for that the
+  first time.
 
   Notifications (the bell, then Notifications) are turned on by each person on each device. They go through the browser's maker (Google, Apple,
   Mozilla or Microsoft), encrypted. On an iPhone, add Reelhouse to the home screen first.
@@ -45,6 +57,11 @@ compose: |
         TZ: "{{.TimeZone}}"
         REELHOUSE_KEEP_FREE_GB: "20"
         REELHOUSE_IMPORT_SHOWN: "{{.Data}}/data/import"
+        REELHOUSE_AI_URL: "{{.LocalAI}}"
+        REELHOUSE_AI_MODEL: "{{.LocalModel}}"
+        REELHOUSE_HELPER_URL: "{{.VideoChip}}"
+        REELHOUSE_HELPER_KEY: "{{secret "video_chip"}}"
+      extra_hosts: ["host.docker.internal:host-gateway"]
       volumes: ["{{.Data}}/data:/data"]
       depends_on:
         init: {condition: service_completed_successfully}

@@ -95,6 +95,21 @@ func (b *browser) do(method, rawURL string, form url.Values, hdr map[string]stri
 	return w
 }
 
+// send is what the admin panel's page sends: JSON, with its header.
+func (b *browser) send(method, rawURL, body string) *httptest.ResponseRecorder {
+	u, _ := url.Parse(rawURL)
+	req := httptest.NewRequest(method, u.RequestURI(), strings.NewReader(body))
+	req.Host = u.Host
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Homeport", "1")
+	if c, ok := b.cookies[u.Host]; ok {
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: c})
+	}
+	w := httptest.NewRecorder()
+	b.r.h.ServeHTTP(w, req)
+	return w
+}
+
 // verify is what Caddy's forward_auth sends for a request to an app.
 func (b *browser) verify(app, domain, path string) *httptest.ResponseRecorder {
 	return b.do("GET", "https://"+domain+"/auth/verify?app="+app, nil, map[string]string{"X-Forwarded-Method": "GET", "X-Forwarded-Uri": path})

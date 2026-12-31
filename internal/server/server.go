@@ -20,10 +20,12 @@ import (
 	"homeport/internal/assist"
 	"homeport/internal/auth"
 	"homeport/internal/backup"
+	"homeport/internal/certs"
 	"homeport/internal/dyndns"
 	"homeport/internal/firewall"
 	"homeport/internal/shares"
 	"homeport/internal/state"
+	"homeport/internal/storage"
 	"homeport/internal/sysload"
 	"homeport/internal/system"
 )
@@ -71,10 +73,16 @@ type Server struct {
 	Backup *backup.Manager
 
 	jobs     jobs
-	load     sysload.Meter // how busy the machine is, for the AI page's meter
-	pulls    pulls         // models Ollama is downloading
-	checks   checksState   // the last round of checks
-	upkeep   upkeep        // the Maintenance page's last checks
+	load     sysload.Meter                                  // how busy the machine is, for the AI page's meter
+	pulls    pulls                                          // models Ollama is downloading
+	checks   checksState                                    // the last round of checks
+	upkeep   upkeep                                         // the Maintenance page's last checks
+	auto     sync.Mutex                                     // one round of updates at night at a time
+	uptime   uptime                                         // when each app was down
+	telling  sync.WaitGroup                                 // alerts on their way
+	push     pushKey                                        // what alerts are signed with
+	drives   func(context.Context) ([]storage.Drive, error) // tests' drives and certificates (nil: the real ones)
+	liveCert func(ctx context.Context, name string) certs.Status
 	mu       sync.Mutex
 	handoffs map[string]handoff     // one-time codes that carry a sign-in to an app's domain
 	bad      map[string][]time.Time // failed sign-ins by address
@@ -113,6 +121,8 @@ func (s *Server) Handler() http.Handler {
 	s.lookRoutes(mux)
 	s.passwordRoutes(mux)
 	s.twoStepRoutes(mux)
+	s.invitePages(mux)
+	mux.HandleFunc("GET /worker.js", s.worker)
 	ai := s.aiHandler()
 	return securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The AI page has its own name; Caddy's sign-in checks (/auth/) come from any site.
@@ -243,7 +253,7 @@ func (s *Server) sessionUser(r *http.Request) (state.User, string, bool) {
 		if !found || sess.Domain != host(r) {
 			return
 		}
-		if user, found := d.User(sess.User); found {
+		if user, found := d.User(sess.User); found && !user.Ended() {
 			u, ok = *user, true
 		}
 	})
@@ -254,15 +264,24 @@ func (s *Server) sessionUser(r *http.Request) (state.User, string, bool) {
 func (s *Server) newSession(w http.ResponseWriter, user, domain, parent string) (string, error) {
 	token := auth.NewToken()
 	th := auth.TokenHash(token)
+	until := time.Now().Add(sessionLife)
 	err := s.Store.Update(func(d *state.Data) error {
-		d.AddSession(state.Session{TokenHash: th, User: user, Domain: domain, Expires: time.Now().Add(sessionLife), Parent: parent})
+		u, ok := d.User(user)
+		if !ok {
+			return errors.New("this account no longer exists")
+		}
+		if u.Ended() {
+			return errEnded
+		}
+		until = u.Until(until)
+		d.AddSession(state.Session{TokenHash: th, User: user, Domain: domain, Expires: until, Parent: parent})
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/", HttpOnly: true, Secure: true,
-		SameSite: http.SameSiteLaxMode, Expires: time.Now().Add(sessionLife)})
+		SameSite: http.SameSiteLaxMode, Expires: until})
 	return th, nil
 }
 
@@ -272,7 +291,7 @@ func clearCookie(w http.ResponseWriter) {
 
 // canOpen: may this user open this app?
 func canOpen(u state.User, a state.App) bool {
-	if a.Access.Public {
+	if a.Access.Public || slices.Contains(u.Apps, a.ID) {
 		return true
 	}
 	for _, g := range a.Access.Groups {

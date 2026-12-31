@@ -236,12 +236,16 @@ func (s *Server) portal(w http.ResponseWriter, r *http.Request) {
 	for _, a := range mine {
 		descs[a.ID] = s.Apps.Description(a)
 	}
+	ai := s.address(s.aiHost())
+	if u.Guest() {
+		ai = ""
+	}
 	look := s.lookOf(u.Name)
 	hidden := map[string]bool{}
 	for _, p := range look.Hide {
 		hidden[p] = true
 	}
-	renderPage(w, "portal", pageData{Title: "Your apps", User: &u, Main: s.settings().MainDomain, Apps: mine, Links: links, Descs: descs, AI: s.address(s.aiHost()),
+	renderPage(w, "portal", pageData{Title: "Your apps", User: &u, Main: s.settings().MainDomain, Apps: mine, Links: links, Descs: descs, AI: ai,
 		Greeting: greeting(time.Now()), BodyClass: lookClass(look), Hide: hidden})
 }
 
@@ -283,6 +287,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if hash == "" || !auth.CheckPassword(hash, r.FormValue("password")) {
 		s.noteBadLogin(ip)
 		fail("That user name and password don't match.", http.StatusUnauthorized)
+		return
+	}
+	if who.Ended() { // only said to someone who knows the password
+		fail("This guest account has ended. An admin can give it more time.", http.StatusForbidden)
 		return
 	}
 	// Two-step sign-in: the password was right; now the code or a passkey.

@@ -46,6 +46,7 @@ import (
 	"homeport/internal/state"
 	"homeport/internal/system"
 	"homeport/internal/terminal"
+	"homeport/internal/videochip"
 )
 
 var version = "dev" // set at build time
@@ -261,6 +262,9 @@ func serve() error {
 	srv.Backup = &backup.Manager{Store: store, Apps: manager, StateDir: stateDir, Dir: filepath.Join(stateDir, "backup"), Run: backup.RunRestic,
 		SystemCA: plat.SystemCA, CaddyRoot: plat.CaddyRoot, SSHDir: backupSSHDir(stateDir)}
 	helper.Extra = srv.AssistantTools
+	if plat.Name == "macos" {
+		manager.VideoChip = strings.Replace("http://"+videochip.Addr, "127.0.0.1", "host.docker.internal", 1)
+	}
 	if plat.Name == "linux" {
 		srv.SetTerminal = func(ctx context.Context, on bool) error { return terminal.Set(ctx, sys, on) }
 	}
@@ -274,11 +278,27 @@ func serve() error {
 	go followAddress(ctx, applyProxy)
 	go srv.Backup.Schedule(ctx)
 	go srv.DailyChecks(ctx)
+	go srv.Watch(ctx)
+	go srv.AutoUpdates(ctx)
 	go srv.RefreshShares(ctx)
 	go srv.FinishInterrupted()
 	go manager.StartHeldBack(ctx)
 	go srv.KeepRouterPorts(ctx)
 	go srv.KeepHomeCerts(ctx)
+	if manager.VideoChip != "" {
+		chip := &http.Server{Addr: videochip.Addr, ReadHeaderTimeout: 10 * time.Second, Handler: &videochip.Server{Apps: manager.VideoChipApps, Install: func(ctx context.Context) error {
+			brew, err := exec.LookPath("brew")
+			if err != nil {
+				return errors.New("Homebrew isn't on the PATH: install ffmpeg with `brew install ffmpeg`")
+			}
+			return sys.Stream(ctx, "", io.Discard, brew, "install", "ffmpeg")
+		}}}
+		go func() { // the apps convert on the processor without it
+			if err := chip.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("Converting videos on the video chip isn't possible: %v", err)
+			}
+		}()
+	}
 	web := &http.Server{Addr: proxy.Upstream, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	errs := make(chan error, 2)
 	go func() { errs <- web.ListenAndServe() }()
@@ -621,7 +641,8 @@ func cmdUser(args []string) error {
 	case "list":
 		var users []struct {
 			Name, DisplayName, Email string
-			Groups                   []string
+			Groups, Apps             []string
+			Ends                     string
 			Admin                    bool
 		}
 		if err := call("GET", "/users", nil, &users); err != nil {
@@ -633,9 +654,12 @@ func cmdUser(args []string) error {
 			if u.Admin {
 				role = "admin"
 			}
-			rows = append(rows, []string{u.Name, u.DisplayName, u.Email, strings.Join(u.Groups, ","), role})
+			if u.Ends != "" {
+				role = "guest until " + u.Ends
+			}
+			rows = append(rows, []string{u.Name, u.DisplayName, u.Email, strings.Join(u.Groups, ","), strings.Join(u.Apps, ","), role})
 		}
-		table("USER\tNAME\tEMAIL\tGROUPS\t", rows)
+		table("USER\tNAME\tEMAIL\tGROUPS\tAPPS\t", rows)
 		return nil
 	case "add":
 		fs := flag.NewFlagSet("user add", flag.ExitOnError)

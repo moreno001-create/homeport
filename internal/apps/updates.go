@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,20 @@ type ImageCheck struct {
 	Image string `json:"image"`
 	Newer bool   `json:"newer"`
 	Error string `json:"error,omitempty"`
+	// Remote is the newest version's digest.
+	Remote string `json:"-"`
+}
+
+// Version names what an update would fetch, to tell one new version from the next.
+func (u AppUpdate) Version() string {
+	var v []string
+	for _, i := range u.Images {
+		if i.Newer {
+			v = append(v, i.Image+"@"+i.Remote)
+		}
+	}
+	slices.Sort(v)
+	return strings.Join(v, " ")
 }
 
 // AppUpdate is whether an app has a newer version waiting.
@@ -82,6 +97,7 @@ func (m *Manager) checkApp(ctx context.Context, a state.App) AppUpdate {
 		var digests []string
 		_ = json.Unmarshal([]byte(strings.TrimSpace(local)), &digests)
 		remote, err := RemoteDigest(ctx, img)
+		c.Remote = remote
 		switch {
 		case err != nil:
 			c.Error = err.Error()

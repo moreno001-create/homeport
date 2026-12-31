@@ -291,7 +291,8 @@ func (s *Server) RunChecks(ctx context.Context) CheckRun {
 		}
 		localAI := false
 		if base, err := assist.LocalBase(st.Chat.LocalURL); err == nil && base != "" {
-			localAI = strings.Contains(base, "127.0.0.1") || strings.Contains(base, "localhost")
+			kind, here := s.modelServer(base)
+			localAI = here && kind == "ollama"
 		}
 		var running []string
 		for _, sv := range s.System.List(ctx) {
@@ -414,16 +415,11 @@ func (s *Server) RunChecks(ctx context.Context) CheckRun {
 		do(func() {
 			base, _ := assist.LocalBase(st.Chat.LocalURL)
 			models, err := assist.LocalModels(ctx, base)
-			local := strings.Contains(base, "127.0.0.1") || strings.Contains(base, "localhost")
 			switch {
 			case err != nil:
-				c := Check{Title: "The local AI model server doesn't answer", State: "bad", Detail: err.Error(), Guide: "ollama-problems"}
-				if local {
-					c.Fix, c.FixLabel = "restart:ollama", "Restart Ollama"
-				}
-				add(c)
+				add(s.modelServerDown(base, err))
 			case st.Chat.LocalModel != "" && !slices.Contains(models, st.Chat.LocalModel):
-				add(Check{Title: "The chosen AI model is gone", State: "bad", Detail: st.Chat.LocalModel + " isn't on the model server any more: choose or download one on the AI models page.", Guide: "ollama-problems"})
+				add(Check{Title: "The chosen AI model is gone", State: "bad", Detail: st.Chat.LocalModel + " isn't on the model server any more: choose or download one on the AI models page.", Guide: modelGuide(s.modelServer(base))})
 			default:
 				add(Check{Title: "Local AI", State: "ok", Detail: fmt.Sprintf("%d model(s) ready.", len(models))})
 			}
@@ -587,6 +583,8 @@ func (s *Server) fixProblem(ctx context.Context, action string) error {
 		return s.ApplyProxy(ctx)
 	case "router":
 		return s.reopenRouter(ctx)
+	case "lmstudio":
+		return s.startLMStudio(ctx)
 	case "app":
 		return s.Apps.AppAction(ctx, arg, "restart")
 	case "start":
@@ -826,6 +824,8 @@ func fixTool(fix string) string {
 		return "rebuild_proxy_config"
 	case "router":
 		return "reopen_router_ports"
+	case "lmstudio":
+		return "the Start LM Studio's server button in Check and fix on the Overview page"
 	case "app":
 		return "restart_app " + arg
 	case "start":

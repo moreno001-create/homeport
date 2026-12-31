@@ -26,7 +26,21 @@ Docker and Caddy. (Working name.)
   always stay open, so nobody locks themselves out; it also lists the ports apps open by themselves.
 - **Backups** with restic, encrypted, daily, to an SSH server or NAS, S3-compatible storage (Backblaze B2, Wasabi, R2,
   AWS), another Homeport (its Backup space app), or a drive. Each app is paused while its files are read (consistent
-  databases); restore an app from any backup on the page (its current folder is kept, so it can be undone).
+  databases); restore an app from any backup on the page (its current folder is kept, so it can be undone). Once a week
+  Homeport reads a sample of each place's newest backups back (its own settings, some files of one app and part of the
+  stored data), so a backup that can't be restored is known before it's needed.
+- **Alerts** on your phone or computer, turned on per device by each admin (Web Push, no app or account needed), and to
+  an [ntfy](https://ntfy.sh) topic if you like: an app stopped, a drive is nearly full, a backup, its test or an update
+  at night didn't work, a certificate is about to run out. Once per problem, and once when it's over. The browser needs
+  an address whose certificate it trusts; on an iPhone, add the admin panel to the home screen first.
+- **Uptime**: when each app was down and for how long, over the last 30 days (kept for 90). Apps stopped on purpose, and
+  times the server was off, don't count as down.
+- **Updates at night** (off by default: Maintenance): apps with a newer version are backed up, updated and watched, and
+  go back to the version and data from before if they don't start. A version that didn't work isn't tried again.
+- **Invitations**: a link that works once and for as long as you choose. The invited person picks their own user name and
+  password; what they may open is fixed beforehand, and it never makes an admin.
+- **Guest accounts** that end on a day you set: a guest opens only the apps chosen for them (and their groups'), not the
+  ones for all users or the AI page, and is signed out everywhere when the day is over.
 - **Set up from the start**: the installer asks how people reach the server: `homeport.local` (this network), a free
   name from DuckDNS or deSEC (it explains how to get one, then sets it up with Let's Encrypt certificates for it and
   every app under it), or a domain of your own.
@@ -173,5 +187,5 @@ works once), RS256 tokens signed with `/var/lib/homeport/oidc-signing-key.pem`. 
 
 ## Not done yet
 
-Saved chat history, LDAP for apps that can't do OIDC, email, backups, apps on a path (`example.com/app`), the YunoHost-style
+Saved chat history, LDAP for apps that can't do OIDC, email, apps on a path (`example.com/app`), the YunoHost-style
 diagnosis page, updating Homeport itself from the panel, and more catalog apps.

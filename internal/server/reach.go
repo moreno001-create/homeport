@@ -61,7 +61,7 @@ func (s *Server) myReach(w http.ResponseWriter, r *http.Request) {
 		}
 		mainOut := st.HomeOnInternet || !state.PrivateName(main) && !d.UnderHome(main)
 		out.Portal = reachLink{Name: "Your apps (this page)", URL: "https://" + d.Address(main) + "/", Internet: mainOut}
-		if ai != "" {
+		if ai != "" && !u.Guest() {
 			out.AI = &reachLink{Name: "AI", URL: "https://" + d.Address(ai) + "/", Internet: mainOut}
 		}
 		out.Apps = []reachLink{}
@@ -83,7 +83,7 @@ func (s *Server) myReach(w http.ResponseWriter, r *http.Request) {
 	}
 	host, _ := os.Hostname()
 	host = strings.TrimSuffix(host, ".local")
-	if s.Shares != nil {
+	if s.Shares != nil && !u.Guest() {
 		if list, _ := s.sharing(); len(list) > 0 {
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			st := s.Shares.Status(ctx, nil)

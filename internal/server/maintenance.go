@@ -27,6 +27,7 @@ func (s *Server) maintenanceRoutes(mux *http.ServeMux, guard func(http.HandlerFu
 	mux.HandleFunc("POST /api/maintenance/apps/check", guard(s.appsCheck))
 	mux.HandleFunc("POST /api/maintenance/apps/update", guard(s.appsUpdate))
 	mux.HandleFunc("POST /api/maintenance/prune", guard(s.prune))
+	s.autoUpdateRoutes(mux, guard)
 }
 
 // upkeep keeps the last checks, so the page shows them without asking again.
@@ -180,16 +181,7 @@ func (s *Server) appsUpdate(w http.ResponseWriter, r *http.Request) {
 				failed = append(failed, id)
 				continue
 			}
-			s.upkeep.mu.Lock()
-			for i := range s.upkeep.apps {
-				if s.upkeep.apps[i].ID == id {
-					s.upkeep.apps[i].Available = false
-					for k := range s.upkeep.apps[i].Images {
-						s.upkeep.apps[i].Images[k].Newer = false
-					}
-				}
-			}
-			s.upkeep.mu.Unlock()
+			s.upkeep.updated(id)
 		}
 		if len(failed) > 0 {
 			return fmt.Errorf("not updated: %s (the log says why)", strings.Join(failed, ", "))

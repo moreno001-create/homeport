@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,6 +24,7 @@ import (
 	"homeport/internal/firewall"
 	"homeport/internal/runner"
 	"homeport/internal/state"
+	"homeport/internal/videochip"
 )
 
 // Ports apps are given on 127.0.0.1.
@@ -39,6 +41,8 @@ type Manager struct {
 	Apply func(ctx context.Context) error
 	// Where the system's trusted certificates and Caddy's own root (test servers) are; defaults for Ubuntu.
 	SystemCA, CaddyRoot string
+	// VideoChip is where containers reach the helper for converting videos, "" without one.
+	VideoChip string
 	// LocalAddrs are this machine's network addresses (the first is HostIP in manifests).
 	LocalAddrs func() []string
 
@@ -331,7 +335,43 @@ func (m *Manager) vars(app state.App, installer state.User) catalog.Vars {
 		MainDomain: st.MainDomain, Issuer: "https://" + st.MainDomain, ClientID: app.ID,
 		CABundle: filepath.Join(home, "ca-bundle.crt"), CALocal: filepath.Join(home, "ca-local.crt"),
 		InternalTLS: st.TLS == state.TLSInternal, HostIP: m.hostIP(), Origins: origins,
-		HomeNetworks: strings.Join(firewall.LocalNetworks(), ","), Apps: apps}
+		HomeNetworks: strings.Join(firewall.LocalNetworks(), ","), Apps: apps, LocalAI: fromContainer(st.Chat.LocalURL), LocalModel: plain(st.Chat.LocalModel), VideoChip: m.VideoChip}
+}
+
+// fromContainer is a server's address as an app's container reaches it: this computer has another name there.
+func fromContainer(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || raw == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.ContainsAny(raw, "\"'$\\{}\n ") {
+		return ""
+	}
+	if h := u.Hostname(); h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		port := u.Port()
+		if u.Host = "host.docker.internal"; port != "" {
+			u.Host += ":" + port
+		}
+	}
+	return u.String()
+}
+
+// plain is a name that's safe in a manifest, else "".
+func plain(s string) string {
+	if strings.ContainsAny(s, "\"'$\\{}\n") {
+		return ""
+	}
+	return s
+}
+
+// VideoChipApps are the installed apps that may use the video chip, by the secret they show.
+func (m *Manager) VideoChipApps() map[string]videochip.App {
+	out := map[string]videochip.App{}
+	m.Store.Read(func(d *state.Data) {
+		for _, a := range d.Apps() {
+			if entry, ok := catalog.Get(a.Catalog); ok && entry.VideoChip != nil && a.Secrets[entry.VideoChip.Secret] != "" {
+				out[a.Secrets[entry.VideoChip.Secret]] = videochip.App{ID: a.ID, Data: filepath.Join(m.dir(a.ID), "data", filepath.FromSlash(entry.VideoChip.Folder))}
+			}
+		}
+	})
+	return out
 }
 
 // installRequired installs the catalog apps entry needs that aren't installed yet, each at <id>.<main domain>.
@@ -433,6 +473,9 @@ func (m *Manager) Update(ctx context.Context, id string, log io.Writer) error {
 	return m.update(ctx, id, log)
 }
 
+// ErrDownload: an update wasn't fetched, so the app still runs as it did.
+var ErrDownload = errors.New("downloading the update failed")
+
 func (m *Manager) update(ctx context.Context, id string, log io.Writer) error {
 	app, installer, err := m.lookup(id)
 	if err != nil {
@@ -478,7 +521,7 @@ func (m *Manager) update(ctx context.Context, id string, log io.Writer) error {
 		}
 	}
 	if err := m.compose(ctx, id, log, "pull"); err != nil {
-		return fmt.Errorf("downloading the update failed: %w", err)
+		return fmt.Errorf("%w: %w", ErrDownload, err)
 	}
 	if err := m.compose(ctx, id, log, "up", "--detach", "--remove-orphans"); err != nil {
 		return fmt.Errorf("restarting the app failed: %w", err)
@@ -985,6 +1028,7 @@ func (m *Manager) AppAction(ctx context.Context, id, action string) error {
 	if out, err := m.ComposeOutput(ctx, id, args...); err != nil {
 		return fmt.Errorf("couldn't %s %s: %v %s", action, id, err, strings.TrimSpace(m.redact(id, out)))
 	}
+	m.SetStopped(id, action == "stop")
 	return nil
 }
 
@@ -1003,7 +1047,30 @@ func (m *Manager) ContainerAction(ctx context.Context, id, service, action strin
 	if out, err := m.ComposeOutput(ctx, id, action, service); err != nil {
 		return fmt.Errorf("docker compose %s %s: %v %s", action, service, err, strings.TrimSpace(out))
 	}
+	m.SetStopped(id, action == "stop")
 	return nil
+}
+
+// SetStopped notes whether an app is (partly) stopped on purpose.
+func (m *Manager) SetStopped(id string, stopped bool) {
+	if m.Store == nil {
+		return
+	}
+	same := true
+	m.Store.Read(func(d *state.Data) {
+		if a, ok := d.App(id); ok {
+			same = a.Stopped == stopped
+		}
+	})
+	if same {
+		return
+	}
+	_ = m.Store.Update(func(d *state.Data) error {
+		if a, ok := d.App(id); ok {
+			a.Stopped = stopped
+		}
+		return nil
+	})
 }
 
 // Entry is the catalog entry (or own manifest) an app was installed from.

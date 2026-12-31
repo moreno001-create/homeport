@@ -61,6 +61,14 @@ type App struct {
 	// Guests: the app looks after visitors who aren't signed in itself (with signIn headers). When it's public, Homeport
 	// still tells it who is signed in, and adds "Remote-Access: public", which means it may show guests what's public.
 	Guests *Guests `yaml:"guests"`
+	// VideoChip names the secret an app shows to have videos converted on a Mac's video chip (see the videochip package).
+	// They're in its data folder.
+	VideoChip *VideoChip `yaml:"videoChip"`
+}
+
+type VideoChip struct {
+	Secret string `yaml:"secret"`
+	Folder string `yaml:"folder"` // in {{.Data}}: the one the app's paths are in
 }
 
 // Guests is what people who aren't signed in may reach when the app isn't public.
@@ -158,6 +166,9 @@ type Vars struct {
 	// HostIP is this machine's address on the local network, for apps that serve the network directly (DNS on port
 	// 53, say) rather than through Caddy.
 	HostIP string
+	// LocalAI is the assistant's local model server as a container reaches it (http://host.docker.internal:1234/v1), LocalModel the model it
+	// uses, and VideoChip the helper that converts videos on a Mac's video chip. Empty without one.
+	LocalAI, LocalModel, VideoChip string
 	// Apps are where the installed catalog apps are served, by catalog id (for domainOf).
 	Apps map[string]string
 }

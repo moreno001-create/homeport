@@ -30,6 +30,7 @@ func (s *Server) backupRoutes(mux *http.ServeMux, guard func(http.HandlerFunc) h
 	mux.HandleFunc("GET /api/backup/destinations/{id}/snapshots", guard(s.backupSnapshots))
 	mux.HandleFunc("POST /api/backup/run", guard(s.runBackup))
 	mux.HandleFunc("POST /api/backup/restore", guard(s.restoreBackup))
+	mux.HandleFunc("POST /api/backup/test", guard(s.testBackup))
 }
 
 // destView is a destination without its keys and passwords (they're never sent back to the browser).
@@ -257,6 +258,23 @@ func (s *Server) runBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j := s.jobs.start("backup", func(ctx context.Context, j *job) error { return s.Backup.BackUp(ctx, in.Destination, j) })
+	writeJSON(w, http.StatusAccepted, j.view())
+}
+
+// testBackup reads a sample of a place's newest backups back.
+func (s *Server) testBackup(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Destination string `json:"destination"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if busy := s.Backup.Running(); busy != "" {
+		writeError(w, http.StatusConflict, errors.New("already "+busy))
+		return
+	}
+	j := s.jobs.startFor("test the backups", 3*time.Hour, func(ctx context.Context, j *job) error { return s.Backup.Test(ctx, in.Destination, j) })
 	writeJSON(w, http.StatusAccepted, j.view())
 }
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 
 	"github.com/huin/goupnp"
@@ -29,11 +30,76 @@ type Router struct {
 	Name  string // "NETGEAR RAX50", say
 	Local string // this machine's address, as the router sees it
 	gw    gateway
+	ways  []way // the same router over each of this machine's connections (cable and Wi-Fi, say)
+}
+
+type way struct {
+	local string
+	gw    gateway
+}
+
+// ownAddresses are all of this machine's addresses.
+var ownAddresses = func() []string {
+	var out []string
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			out = append(out, n.IP.String())
+		}
+	}
+	return out
+}
+
+// mainAddress is the address this machine reaches other networks from (nothing is sent).
+var mainAddress = func() string {
+	c, err := net.Dial("udp4", "192.0.2.1:9")
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).IP.String()
+}
+
+// found is a router's answer over one connection; where is its own address, the same over each.
+type found struct {
+	r     *Router
+	where string
+}
+
+// choose takes the router over the machine's main connection, so the answer doesn't depend on which one was quickest.
+func choose(list []found) *Router {
+	main, best := mainAddress(), list[0]
+	for _, x := range list {
+		if x.r.Local != "" && x.r.Local == main {
+			best = x
+			break
+		}
+	}
+	for _, x := range list {
+		if x.where == best.where {
+			best.r.ways = append(best.r.ways, way{x.r.Local, x.r.gw})
+		}
+	}
+	return best.r
+}
+
+func (r *Router) mine(addr string) bool {
+	return addr != "" && (addr == r.Local || slices.Contains(ownAddresses(), addr))
+}
+
+// to is the connection with that address: routers often let a device change only its own address's forwardings.
+func (r *Router) to(addr string) gateway {
+	for _, w := range r.ways {
+		if w.local == addr {
+			return w.gw
+		}
+	}
+	return r.gw
 }
 
 // Find looks for a router that takes port forwarding requests (UPnP). It takes a few seconds.
 func Find(ctx context.Context) (*Router, error) {
-	pick := func(sc goupnp.ServiceClient, gw gateway) *Router {
+	pick := func(sc goupnp.ServiceClient, gw gateway) found {
 		r := &Router{gw: gw}
 		if sc.RootDevice != nil {
 			d := sc.RootDevice.Device
@@ -45,16 +111,32 @@ func Find(ctx context.Context) (*Router, error) {
 		if ip := sc.LocalAddr(); ip != nil {
 			r.Local = ip.String()
 		}
-		return r
+		x := found{r: r}
+		if sc.Location != nil {
+			x.where = sc.Location.Host
+		}
+		return x
 	}
 	if cs, _, err := internetgateway2.NewWANIPConnection2ClientsCtx(ctx); err == nil && len(cs) > 0 {
-		return pick(cs[0].ServiceClient, cs[0]), nil
+		var list []found
+		for _, c := range cs {
+			list = append(list, pick(c.ServiceClient, c))
+		}
+		return choose(list), nil
 	}
 	if cs, _, err := internetgateway2.NewWANIPConnection1ClientsCtx(ctx); err == nil && len(cs) > 0 {
-		return pick(cs[0].ServiceClient, cs[0]), nil
+		var list []found
+		for _, c := range cs {
+			list = append(list, pick(c.ServiceClient, c))
+		}
+		return choose(list), nil
 	}
 	if cs, _, err := internetgateway2.NewWANPPPConnection1ClientsCtx(ctx); err == nil && len(cs) > 0 {
-		return pick(cs[0].ServiceClient, cs[0]), nil
+		var list []found
+		for _, c := range cs {
+			list = append(list, pick(c.ServiceClient, c))
+		}
+		return choose(list), nil
 	}
 	return nil, errors.New("no router on this network takes port forwarding requests (UPnP is off on it, or it doesn't have it)")
 }
@@ -79,7 +161,7 @@ func (r *Router) Where(ctx context.Context, port int) Forward {
 	if err != nil || !enabled {
 		return f
 	}
-	f.To, f.What, f.Mine = client, desc, client == r.Local
+	f.To, f.What, f.Mine = client, desc, r.mine(client)
 	return f
 }
 
@@ -96,10 +178,15 @@ func (r *Router) OpenAs(ctx context.Context, outside, inside int) error {
 	if r.Local == "" {
 		return errors.New("couldn't tell this machine's address on the home network")
 	}
-	if f := r.Where(ctx, outside); f.To != "" && !f.Mine {
+	local := r.Local
+	f := r.Where(ctx, outside)
+	if f.To != "" && !f.Mine {
 		return fmt.Errorf("the router already sends port %d to %s (%s): change or remove that in its settings first", outside, f.To, f.What)
 	}
-	err := r.gw.AddPortMappingCtx(ctx, "", uint16(outside), "TCP", uint16(inside), r.Local, true, fmt.Sprintf("Homeport (%d)", outside), Lease)
+	if f.Mine {
+		local = f.To // it's renewed where it is: the router refuses the same port for another address
+	}
+	err := r.to(local).AddPortMappingCtx(ctx, "", uint16(outside), "TCP", uint16(inside), local, true, fmt.Sprintf("Homeport (%d)", outside), Lease)
 	if err != nil {
 		return fmt.Errorf("the router refused to forward port %d: %v", outside, err)
 	}
@@ -108,10 +195,11 @@ func (r *Router) OpenAs(ctx context.Context, outside, inside int) error {
 
 // Close stops the router sending a port here (only if it's this machine's forwarding).
 func (r *Router) Close(ctx context.Context, port int) error {
-	if f := r.Where(ctx, port); !f.Mine {
+	f := r.Where(ctx, port)
+	if !f.Mine {
 		return nil
 	}
-	return r.gw.DeletePortMappingCtx(ctx, "", uint16(port), "TCP")
+	return r.to(f.To).DeletePortMappingCtx(ctx, "", uint16(port), "TCP")
 }
 
 // Shared says whether an address is one the internet can't reach directly: a private one (the router is behind

@@ -55,6 +55,36 @@ func TestOpenAndClose(t *testing.T) {
 	}
 }
 
+// A server on cable and Wi-Fi has two addresses: a forwarding to either is its own.
+func TestTwoAddresses(t *testing.T) {
+	own, main := ownAddresses, mainAddress
+	t.Cleanup(func() { ownAddresses, mainAddress = own, main })
+	ownAddresses = func() []string { return []string{"127.0.0.1", "192.168.1.27", "192.168.1.62"} }
+	mainAddress = func() string { return "192.168.1.27" }
+	maps := map[uint16]string{443: "192.168.1.62", 80: "192.168.1.99"}
+	wifi, cable, other := &fakeGW{maps: maps}, &fakeGW{maps: maps}, &fakeGW{maps: map[uint16]string{}}
+	r := choose([]found{{&Router{Local: "192.168.1.62", gw: wifi}, "192.168.1.1:1900"}, {&Router{Local: "192.168.1.27", gw: cable}, "192.168.1.1:1900"}, {&Router{Local: "10.0.0.2", gw: other}, "10.0.0.1:1900"}})
+	if r.Local != "192.168.1.27" || len(r.ways) != 2 {
+		t.Fatalf("the main connection's router: %+v", r)
+	}
+	ctx := context.Background()
+	if f := r.Where(ctx, 443); !f.Mine || f.To != "192.168.1.62" {
+		t.Fatalf("443 comes here: %+v", f)
+	}
+	if r.Where(ctx, 80).Mine || r.Open(ctx, 80) == nil {
+		t.Fatal("80 is another device's")
+	}
+	if err := r.Open(ctx, 443); err != nil || maps[443] != "192.168.1.62" || len(wifi.added) != 1 || len(cable.added) != 0 {
+		t.Fatalf("443 is renewed where it is, over that connection: %v %v %v %v", err, maps, wifi.added, cable.added)
+	}
+	if err := r.Close(ctx, 443); err != nil || maps[443] != "" {
+		t.Fatalf("closing: %v %v", err, maps)
+	}
+	if err := r.Open(ctx, 443); err != nil || maps[443] != "192.168.1.27" {
+		t.Fatalf("a new one goes to the main address: %v %v", err, maps)
+	}
+}
+
 func TestShared(t *testing.T) {
 	for addr, want := range map[string]bool{"100.70.1.2": true, "192.168.1.1": true, "10.0.0.1": true, "47.148.196.210": false, "": false} {
 		if Shared(addr) != want {

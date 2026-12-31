@@ -474,7 +474,7 @@ func (s *Server) pendingOf(r *http.Request) (string, *pendingSignIn) {
 func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, user, ret string) {
 	http.SetCookie(w, &http.Cookie{Name: twoStepCookie, Value: "", Path: "/login", HttpOnly: true, Secure: true, MaxAge: -1})
 	if _, err := s.newSession(w, user, host(r), ""); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		writeError(w, http.StatusForbidden, err)
 		return
 	}
 	if strings.HasPrefix(ret, "/") && !strings.HasPrefix(ret, "//") {
@@ -674,7 +674,7 @@ func (s *Server) loginPasskeyFinish(w http.ResponseWriter, r *http.Request) {
 	})
 	http.SetCookie(w, &http.Cookie{Name: twoStepCookie, Value: "", Path: "/login", HttpOnly: true, Secure: true, MaxAge: -1})
 	if _, err := s.newSession(w, who, host(r), ""); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		writeError(w, http.StatusForbidden, err)
 		return
 	}
 	if !strings.HasPrefix(ret, "/") || strings.HasPrefix(ret, "//") {
