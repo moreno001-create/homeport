@@ -44,6 +44,9 @@ notes: |
 
   Files that are here already are skipped when you add videos, unless you turn that off: exactly the same file, whatever its name.
 
+  Conversions (in the menu) shows what's being converted. All of it can be stopped or started there, and an admin can keep the heavy work for the night.
+  Duplicates finds videos that are here twice, also in another format or size; nothing is deleted unless someone chooses it.
+
   To add many videos at once, put them in the import folder in the app's data folder, then press "Add from a folder". Each folder in it can become
   an album.
 

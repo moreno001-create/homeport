@@ -125,6 +125,17 @@ func TestConverts(t *testing.T) {
 	if keys != 3 {
 		t.Errorf("%d key frames in 5 seconds", keys)
 	}
+	// AV1 that the processor reads.
+	if o, err := exec.Command(ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30", "-t", "2", "-c:v", "libsvtav1", "-preset", "12", "-pix_fmt", "yuv420p", "-f", "matroska", filepath.Join(dir, "source")).CombinedOutput(); err != nil {
+		t.Logf("no AV1 to try: %s", o)
+	} else {
+		if c, b := ask(t, t.Context(), s, token, `{"src":"videos/abc/source","video":0,"audio":-1,"software":true,"outputs":[`+out+`]}`); c != 200 || !strings.HasSuffix(b, "result=ok\n") {
+			t.Error("AV1:", c, b)
+		}
+		if x := probe("chip.mp4", "-show_entries", "stream=codec_name,width,height"); x != "h264,640,360" {
+			t.Error("AV1:", x)
+		}
+	}
 	// It stops when the app goes away.
 	make("60")
 	ctx, cancel := context.WithTimeout(t.Context(), 700*time.Millisecond)

@@ -27,13 +27,15 @@ const Addr = "127.0.0.1:7897"
 
 // Job is one video to convert. Paths are in the app's data folder.
 type Job struct {
-	Src     string   `json:"src"`
-	Video   int      `json:"video"` // the streams in src
-	Audio   int      `json:"audio"` // -1 without sound
-	From    float64  `json:"from"`
-	Length  float64  `json:"length"` // 0 for all of it
-	Max60   bool     `json:"max60"`
-	Outputs []Output `json:"outputs"`
+	Src    string  `json:"src"`
+	Video  int     `json:"video"` // the streams in src
+	Audio  int     `json:"audio"` // -1 without sound
+	From   float64 `json:"from"`
+	Length float64 `json:"length"` // 0 for all of it
+	Max60  bool    `json:"max60"`
+	// Software has the processor read src, and the chip only write: for AV1, which chips before the M3 can't read.
+	Software bool     `json:"software"`
+	Outputs  []Output `json:"outputs"`
 }
 
 type Output struct {
@@ -91,7 +93,10 @@ func (j *Job) args() []string {
 	if j.Length > 0 {
 		a = append(a, "-t", secs(j.Length))
 	}
-	a = append(a, "-hwaccel", "videotoolbox", "-protocol_whitelist", "fd", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,mpegvideo,asf,flv,mxf,ogg,dv,h264,hevc", "-fd", "3", "-i", "fd:")
+	if !j.Software {
+		a = append(a, "-hwaccel", "videotoolbox")
+	}
+	a = append(a, "-protocol_whitelist", "fd", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,mpegvideo,asf,flv,mxf,ogg,dv,h264,hevc", "-fd", "3", "-i", "fd:")
 	for i, o := range j.Outputs {
 		a = append(a, "-map", "0:"+n(j.Video))
 		if o.Sound != "" && j.Audio >= 0 {
