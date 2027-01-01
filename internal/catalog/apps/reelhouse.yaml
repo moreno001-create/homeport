@@ -1,6 +1,6 @@
 id: reelhouse
 name: Reelhouse
-description: "The household's own video site: upload videos of any kind to play on every device, with albums, series, subtitles written and translated on the server, a hidden section, a kids' profile, trimming, highlights, watching together, live streaming (also from OBS, up to 4K) and share links."
+description: "The household's own video site: upload videos of any kind to play on every device, with albums, series, subtitles written and translated on the server, a hidden section, trimming, highlights, watching together, live streaming (also from OBS, up to 4K) and share links."
 category: Media
 website: https://github.com/moreno001-create/reelhouse
 signIn: headers
@@ -36,13 +36,13 @@ notes: |
   Go live (in the menu) with a camera, the screen, or OBS (up to 4K). OBS sends to port 1935, which is open on the home network only; each person
   makes a key for it on that page.
 
-  Kids (in the menu, for admins): choose who's a child, and which videos they may watch.
-
   On a Mac, videos are converted on its video chip, which is faster and leaves the processor free. Homeport installs ffmpeg with Homebrew for that the
   first time.
 
   Notifications (the bell, then Notifications) are turned on by each person on each device. They go through the browser's maker (Google, Apple,
   Mozilla or Microsoft), encrypted. On an iPhone, add Reelhouse to the home screen first.
+
+  Files that are here already are skipped when you add videos, unless you turn that off: exactly the same file, whatever its name.
 
   To add many videos at once, put them in the import folder in the app's data folder, then press "Add from a folder". Each folder in it can become
   an album.
