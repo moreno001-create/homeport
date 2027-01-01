@@ -1,6 +1,6 @@
 id: reelhouse
 name: Reelhouse
-description: "The household's own video site: upload videos of any kind to play on every device, with albums, series, subtitles written and translated on the server, a hidden section, a kids' profile, trimming, highlights, watching together and share links."
+description: "The household's own video site: upload videos of any kind to play on every device, with albums, series, subtitles written and translated on the server, a hidden section, a kids' profile, trimming, highlights, watching together, live streaming (also from OBS, up to 4K) and share links."
 category: Media
 website: https://github.com/moreno001-create/reelhouse
 signIn: headers
@@ -29,6 +29,12 @@ notes: |
 
   Hidden (in the menu) is a section with a password of its own, which an admin sets there. Until it's opened its videos are nowhere on the site,
   for admins too. The files in the data folder aren't encrypted.
+
+  Videos in HEVC or AV1 (most 4K phone videos) can keep their original quality next to the converted one, for devices that play it. That's a
+  choice when adding a video, and takes up to twice the room.
+
+  Go live (in the menu) with a camera, the screen, or OBS (up to 4K). OBS sends to port 1935, which is open on the home network only; each person
+  makes a key for it on that page.
 
   Kids (in the menu, for admins): choose who's a child, and which videos they may watch.
 
@@ -61,6 +67,8 @@ compose: |
         REELHOUSE_AI_MODEL: "{{.LocalModel}}"
         REELHOUSE_HELPER_URL: "{{.VideoChip}}"
         REELHOUSE_HELPER_KEY: "{{secret "video_chip"}}"
+        REELHOUSE_OBS_ADDR: ":1935"
+        REELHOUSE_OBS_SHOWN: "rtmp://{{.HostIP}}:1935/live"
       extra_hosts: ["host.docker.internal:host-gateway"]
       volumes: ["{{.Data}}/data:/data"]
       depends_on:
@@ -72,3 +80,14 @@ compose: |
       mem_limit: 4g
       pids_limit: 400
       logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+    # OBS comes in here. It's apart, so that Reelhouse starts even when this port can't be opened.
+    obs:
+      image: ghcr.io/moreno001-create/reelhouse:latest
+      init: true
+      command: ["reelhouse", "relay", ":1935", "app:1935"]
+      ports: ["{{.HostIP}}:1935:1935"]
+      restart: unless-stopped
+      read_only: true
+      cap_drop: [ALL]
+      mem_limit: 64m
+      logging: {driver: json-file, options: {max-size: 1m, max-file: "2"}}
